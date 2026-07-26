@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useId, useRef } from "react";
 import { Box, Flex, Text, Input, Button } from "@chakra-ui/react";
+import { Dialog, DialogPanel } from "@headlessui/react";
 import type { ExecutionMode, LanguageCapability, LanguageId } from "../api";
 
 interface ModalProps {
@@ -28,52 +29,22 @@ export function ConfirmDeleteModal({
 }: ConfirmDeleteModalProps) {
   const cancelRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const timer = setTimeout(() => cancelRef.current?.focus(), 50);
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !loading) onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [loading, onClose, open]);
-
-  if (!open) return null;
-
   const isCollection = kind === "collection";
 
   return (
-    <Box
-      position="fixed"
-      inset={0}
-      zIndex={60}
-      display="flex"
-      alignItems="center"
-      justifyContent="center"
-      p={4}
-      bg="black/55"
-      role="presentation"
-      onClick={(event: React.MouseEvent<HTMLDivElement>) => {
-        if (event.target === event.currentTarget && !loading) onClose();
-      }}
-    >
-      <Box
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="delete-dialog-title"
-        aria-describedby="delete-dialog-description"
-        w="full"
-        maxW="sm"
-        borderRadius="xl"
-        p={6}
-        bg="bg.elevated"
-        border="1px solid"
-        borderColor="red.500/40"
-        boxShadow="lg"
-      >
+    <Dialog open={open} onClose={() => { if (!loading) onClose(); }} initialFocus={cancelRef} role="alertdialog" aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-description">
+      <Box position="fixed" inset={0} zIndex={60} bg="black/55" aria-hidden="true" />
+      <Box position="fixed" inset={0} zIndex={60} display="flex" alignItems="center" justifyContent="center" p={4}>
+        <DialogPanel style={{ width: "100%", maxWidth: "24rem" }}>
+          <Box
+            w="full"
+            borderRadius="xl"
+            p={6}
+            bg="bg.elevated"
+            border="1px solid"
+            borderColor="red.500/40"
+            boxShadow="lg"
+          >
         <Text id="delete-dialog-title" fontSize="sm" fontWeight="bold" color="text.primary">
           Delete {isCollection ? "collection" : "problem"}?
         </Text>
@@ -103,69 +74,67 @@ export function ConfirmDeleteModal({
             Delete permanently
           </Button>
         </Flex>
+          </Box>
+        </DialogPanel>
       </Box>
-    </Box>
+    </Dialog>
   );
 }
 
-export function NewSolutionModal({ open, onClose, onSubmit }: ModalProps & { onSubmit: (name: string) => void }) {
+export type CreationCallback<T> = (values: T) => void | Promise<void>;
+
+export function NewSolutionModal({ open, onClose, onSubmit }: ModalProps & { onSubmit: CreationCallback<string> }) {
   const [name, setName] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
+  const titleId = useId();
+  const nameId = useId();
+  const errorId = useId();
 
   useEffect(() => {
     if (open) {
       setName("");
-      setTimeout(() => inputRef.current?.focus(), 50);
+      submittingRef.current = false;
+      setSubmitting(false);
+      setError(null);
     }
   }, [open]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSubmit(name);
+    if (submittingRef.current || !name.trim()) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onSubmit(name);
+    } catch (submissionError) {
+      setError(submissionError instanceof Error ? submissionError.message : "Could not create the collection.");
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   };
 
-  if (!open) return null;
-
   return (
-    <Box
-      position="fixed"
-      inset={0}
-      zIndex={50}
-      display="flex"
-      alignItems="center"
-      justifyContent="center"
-      p={4}
-      bg="black/50"
-      onClick={(e: React.MouseEvent<HTMLDivElement>) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <Box
-        w="full"
-        maxW="sm"
-        borderRadius="xl"
-        p={6}
-        bg="bg.elevated"
-        border="1px solid"
-        borderColor="border.default"
-        boxShadow="lg"
-      >
-        <Text fontSize="sm" fontWeight="bold" mb={4} color="text.primary">
+    <Dialog open={open} onClose={() => { if (!submittingRef.current) onClose(); }} initialFocus={inputRef} aria-labelledby={titleId}>
+      <Box position="fixed" inset={0} zIndex={50} bg="black/50" aria-hidden="true" />
+      <Box position="fixed" inset={0} zIndex={50} display="flex" alignItems="center" justifyContent="center" p={4}>
+        <DialogPanel style={{ width: "100%", maxWidth: "24rem" }}>
+          <Box w="full" borderRadius="xl" p={6} bg="bg.elevated" border="1px solid" borderColor="border.default" boxShadow="lg" aria-labelledby={titleId}>
+        <Text id={titleId} fontSize="sm" fontWeight="bold" mb={4} color="text.primary">
           New Collection
         </Text>
         <form onSubmit={handleSubmit}>
-          <Text
-            fontSize="2xs"
-            fontWeight="bold"
-            textTransform="uppercase"
-            letterSpacing="wider"
-            display="block"
-            mb={1.5}
-            color="text.muted"
-          >
-            Collection Name
-          </Text>
+          <label htmlFor={nameId}>
+            <Text fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" display="block" mb={1.5} color="text.muted">
+              Collection Name
+            </Text>
+          </label>
           <Input
+            id={nameId}
             ref={inputRef}
             type="text"
             value={name}
@@ -174,24 +143,31 @@ export function NewSolutionModal({ open, onClose, onSubmit }: ModalProps & { onS
             fontFamily="mono"
             size="sm"
             px={2}
+            disabled={submitting}
+            aria-describedby={error ? errorId : undefined}
           />
+          {error && <Text id={errorId} role="alert" mt={2} fontSize="2xs" color="accent.red">{error}</Text>}
           <Flex justify="flex-end" gap={2} mt={5}>
-            <Button size="sm" variant="outline" onClick={onClose} px={4}>
+            <Button size="sm" type="button" variant="outline" onClick={onClose} disabled={submitting} px={4}>
               Cancel
             </Button>
             <Button
               size="sm"
               type="submit"
               colorPalette="green"
-              disabled={!name.trim()}
+              disabled={!name.trim() || submitting}
+              loading={submitting}
+              loadingText="Creating"
               px={4}
             >
               Create
             </Button>
           </Flex>
         </form>
+          </Box>
+        </DialogPanel>
       </Box>
-    </Box>
+    </Dialog>
   );
 }
 
@@ -209,13 +185,22 @@ export function NewProblemModal({
   onSubmit,
   solutionName,
   languages,
-}: ModalProps & { onSubmit: (values: NewProblemValues) => void; solutionName: string | null; languages: LanguageCapability[] }) {
+}: ModalProps & { onSubmit: CreationCallback<NewProblemValues>; solutionName: string | null; languages: LanguageCapability[] }) {
   const [name, setName] = useState("");
   const [languageId, setLanguageId] = useState<LanguageId>("csharp");
   const [runtimeId, setRuntimeId] = useState("");
   const [executionMode, setExecutionMode] = useState<ExecutionMode>("stdin");
   const [useStarter, setUseStarter] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
+  const titleId = useId();
+  const nameId = useId();
+  const normalizedId = useId();
+  const errorId = useId();
+  const starterLabelId = useId();
+  const normalizedName = name.trim().replace(/[^a-zA-Z0-9_-]/g, "");
 
   useEffect(() => {
     if (open) {
@@ -226,42 +211,35 @@ export function NewProblemModal({
       setRuntimeId(runtime?.id || "");
       setExecutionMode("stdin");
       setUseStarter(true);
-      setTimeout(() => inputRef.current?.focus(), 50);
+      submittingRef.current = false;
+      setSubmitting(false);
+      setError(null);
     }
   }, [languages, open]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSubmit({ name, languageId, runtimeId, executionMode, useStarter });
+    if (submittingRef.current || !normalizedName || !runtimeId) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onSubmit({ name: normalizedName, languageId, runtimeId, executionMode, useStarter });
+    } catch (submissionError) {
+      setError(submissionError instanceof Error ? submissionError.message : "Could not create the problem.");
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   };
 
-  if (!open) return null;
-
   return (
-    <Box
-      position="fixed"
-      inset={0}
-      zIndex={50}
-      display="flex"
-      alignItems="center"
-      justifyContent="center"
-      p={4}
-      bg="black/50"
-      onClick={(e: React.MouseEvent<HTMLDivElement>) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <Box
-        w="full"
-        maxW="lg"
-        borderRadius="xl"
-        p={6}
-        bg="bg.elevated"
-        border="1px solid"
-        borderColor="border.default"
-        boxShadow="lg"
-      >
-        <Text fontSize="sm" fontWeight="bold" mb={1} color="text.primary">
+    <Dialog open={open} onClose={() => { if (!submittingRef.current) onClose(); }} initialFocus={inputRef} aria-labelledby={titleId}>
+      <Box position="fixed" inset={0} zIndex={50} bg="black/50" aria-hidden="true" />
+      <Box position="fixed" inset={0} zIndex={50} display="flex" alignItems="center" justifyContent="center" p={4}>
+        <DialogPanel style={{ width: "100%", maxWidth: "32rem" }}>
+          <Box w="full" borderRadius="xl" p={6} bg="bg.elevated" border="1px solid" borderColor="border.default" boxShadow="lg" aria-labelledby={titleId}>
+        <Text id={titleId} fontSize="sm" fontWeight="bold" mb={1} color="text.primary">
           New Problem
         </Text>
         {solutionName && (
@@ -270,18 +248,13 @@ export function NewProblemModal({
           </Text>
         )}
         <form onSubmit={handleSubmit}>
-          <Text
-            fontSize="2xs"
-            fontWeight="bold"
-            textTransform="uppercase"
-            letterSpacing="wider"
-            display="block"
-            mb={1.5}
-            color="text.muted"
-          >
-            Problem Name
-          </Text>
+          <label htmlFor={nameId}>
+            <Text fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" display="block" mb={1.5} color="text.muted">
+              Problem Name
+            </Text>
+          </label>
           <Input
+            id={nameId}
             ref={inputRef}
             type="text"
             value={name}
@@ -290,9 +263,14 @@ export function NewProblemModal({
             fontFamily="mono"
             size="sm"
             px={2}
+            disabled={submitting}
+            aria-describedby={`${normalizedId}${error ? ` ${errorId}` : ""}`}
           />
+          <Text id={normalizedId} mt={1.5} fontSize="2xs" color={normalizedName ? "text.muted" : "accent.red"}>
+            Identifier: <Box as="span" fontFamily="mono">{normalizedName || "No valid identifier"}</Box>
+          </Text>
           <Flex gap={3} mt={4} direction={{ base: "column", sm: "row" }}>
-            <FieldSelect label="Language" value={languageId} onChange={(value) => {
+            <FieldSelect label="Language" value={languageId} disabled={submitting} onChange={(value) => {
               const nextLanguage = value as LanguageId;
               const capability = languages.find((item) => item.id === nextLanguage);
               const runtime = capability?.runtimes.find((item) => item.available && item.isDefault) || capability?.runtimes.find((item) => item.available);
@@ -301,47 +279,55 @@ export function NewProblemModal({
             }}>
               {languages.map((language) => <option key={language.id} value={language.id} disabled={!language.available}>{language.label}{language.available ? "" : " (unavailable)"}</option>)}
             </FieldSelect>
-            <FieldSelect label="Runtime" value={runtimeId} onChange={setRuntimeId}>
+            <FieldSelect label="Runtime" value={runtimeId} disabled={submitting} onChange={setRuntimeId}>
               {(languages.find((item) => item.id === languageId)?.runtimes || []).map((runtime) => <option key={runtime.id} value={runtime.id} disabled={!runtime.available}>{runtime.label}{runtime.available ? "" : " (unavailable)"}</option>)}
             </FieldSelect>
           </Flex>
           <Flex gap={3} mt={4} direction={{ base: "column", sm: "row" }}>
-            <FieldSelect label="Execution Mode" value={executionMode} onChange={(value) => setExecutionMode(value as ExecutionMode)}>
+            <FieldSelect label="Execution Mode" value={executionMode} disabled={submitting} onChange={(value) => setExecutionMode(value as ExecutionMode)}>
               <option value="stdin">Standard input</option>
               <option value="tests">Test cases</option>
             </FieldSelect>
             <Box flex={1}>
-              <Text fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" mb={1.5} color="text.muted">Starter</Text>
-              <Button type="button" size="sm" variant={useStarter ? "subtle" : "outline"} w="full" onClick={() => setUseStarter((value) => !value)}>
+              <Text id={starterLabelId} fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" mb={1.5} color="text.muted">Starter</Text>
+              <Button type="button" size="sm" variant={useStarter ? "subtle" : "outline"} w="full" onClick={() => setUseStarter((value) => !value)} disabled={submitting} aria-labelledby={starterLabelId} aria-pressed={useStarter}>
                 {useStarter ? "Starter template" : "Blank document"}
               </Button>
             </Box>
           </Flex>
+          {error && <Text id={errorId} role="alert" mt={4} fontSize="2xs" color="accent.red">{error}</Text>}
           <Flex justify="flex-end" gap={2} mt={5}>
-            <Button size="sm" variant="outline" onClick={onClose} px={4}>
+            <Button size="sm" type="button" variant="outline" onClick={onClose} disabled={submitting} px={4}>
               Cancel
             </Button>
             <Button
               size="sm"
               type="submit"
               colorPalette="green"
-              disabled={!name.trim() || !runtimeId}
+              disabled={!normalizedName || !runtimeId || submitting}
+              loading={submitting}
+              loadingText="Creating"
               px={4}
             >
               Create
             </Button>
           </Flex>
         </form>
+          </Box>
+        </DialogPanel>
       </Box>
-    </Box>
+    </Dialog>
   );
 }
 
-function FieldSelect({ label, value, onChange, children }: { label: string; value: string; onChange: (value: string) => void; children: React.ReactNode }) {
+function FieldSelect({ label, value, disabled, onChange, children }: { label: string; value: string; disabled?: boolean; onChange: (value: string) => void; children: React.ReactNode }) {
+  const id = useId();
   return (
     <Box flex={1}>
-      <Text fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" mb={1.5} color="text.muted">{label}</Text>
-      <select className="ide-select" value={value} onChange={(event) => onChange(event.target.value)}>
+      <label htmlFor={id}>
+        <Text fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" mb={1.5} color="text.muted">{label}</Text>
+      </label>
+      <select id={id} className="ide-select" value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
         {children}
       </select>
     </Box>

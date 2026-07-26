@@ -2,6 +2,7 @@ import { useRef, useEffect, useState } from "react";
 import MonacoEditor, { OnMount, OnChange } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import { Box, Flex, Text } from "@chakra-ui/react";
+import { useTheme } from "next-themes";
 import type { LintError } from "../api";
 import { IDE_THEME, EDITOR_OPTIONS } from "../monacoConfig";
 
@@ -16,6 +17,7 @@ interface EditorProps {
 }
 
 export function Editor({ code, onChange, onRun, onSave, errors, language, onNavigateReady }: EditorProps) {
+  const { resolvedTheme } = useTheme();
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<any>(null);
   const onRunRef = useRef(onRun);
@@ -32,7 +34,7 @@ export function Editor({ code, onChange, onRun, onSave, errors, language, onNavi
     monacoRef.current = monaco;
 
     monaco.editor.defineTheme("ide-dark", IDE_THEME);
-    monaco.editor.setTheme("ide-dark");
+    monaco.editor.setTheme(resolvedTheme === "light" ? "vs" : "ide-dark");
 
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => onSaveRef.current());
 
@@ -50,6 +52,11 @@ export function Editor({ code, onChange, onRun, onSave, errors, language, onNavi
   const handleChange: OnChange = (value) => {
     onChange(value || "");
   };
+
+  useEffect(() => {
+    if (!monacoRef.current) return;
+    monacoRef.current.editor.setTheme(resolvedTheme === "light" ? "vs" : "ide-dark");
+  }, [resolvedTheme]);
 
   useEffect(() => {
     const monaco = monacoRef.current;
@@ -130,7 +137,7 @@ export function Editor({ code, onChange, onRun, onSave, errors, language, onNavi
       <MonacoEditor
         height="100%"
         language={language}
-        theme="ide-dark"
+        theme={resolvedTheme === "light" ? "vs" : "ide-dark"}
         value={code}
         onChange={handleChange}
         onMount={handleMount}

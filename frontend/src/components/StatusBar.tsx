@@ -1,7 +1,9 @@
-import { CircleAlert, Cloud, FlaskConical } from "lucide-react";
+import { CircleAlert, Cloud, FileCode2, FlaskConical } from "lucide-react";
 import { Flex, HStack, Text } from "@chakra-ui/react";
 
 interface StatusBarProps {
+  hasDocument: boolean;
+  isDirty: boolean;
   isSaving: boolean;
   errorCount: number;
   testCount: number;
@@ -10,7 +12,17 @@ interface StatusBarProps {
   saveError?: string;
 }
 
-export function StatusBar({ isSaving, errorCount, testCount, languageLabel, runtimeLabel, saveError }: StatusBarProps) {
+export function StatusBar({ hasDocument, isDirty, isSaving, errorCount, testCount, languageLabel, runtimeLabel, saveError }: StatusBarProps) {
+  const saveLabel = !hasDocument
+    ? "No problem open"
+    : saveError
+      ? "Save failed"
+      : isSaving
+        ? "Saving changes"
+        : isDirty
+          ? "Unsaved changes"
+          : "Changes saved";
+
   return (
     <Flex
       alignItems="center"
@@ -22,24 +34,25 @@ export function StatusBar({ isSaving, errorCount, testCount, languageLabel, runt
       bg="bg.panel"
       borderTop="1px solid"
       borderColor="border.subtle"
-      aria-live="polite"
     >
-      <HStack gap={2.5} color={saveError ? "accent.red" : isSaving ? "accent.yellow" : "text.muted"}>
-        <Cloud size={12} />
-        <Text fontSize="xs">{saveError ? "Save failed" : isSaving ? "Saving changes" : "All changes saved"}</Text>
+      <HStack gap={2.5} color={saveError ? "accent.red" : isSaving || isDirty ? "accent.yellow" : "text.muted"} role="status" aria-live="polite" aria-atomic="true">
+        {hasDocument ? <Cloud size={12} /> : <FileCode2 size={12} />}
+        <Text fontSize="xs">{saveLabel}</Text>
       </HStack>
 
-      <HStack gap={6}>
-        <Text fontSize="xs" color="text.muted" display={{ base: "none", md: "block" }}>{languageLabel} / {runtimeLabel}</Text>
-        <HStack gap={2} color={errorCount > 0 ? "accent.red" : "text.muted"}>
-          <CircleAlert size={12} />
-          <Text fontSize="xs">{errorCount} problem{errorCount === 1 ? "" : "s"}</Text>
+      {hasDocument && (
+        <HStack gap={6}>
+          <Text fontSize="xs" color="text.muted" display={{ base: "none", md: "block" }}>{languageLabel} / {runtimeLabel}</Text>
+          <HStack gap={2} color={errorCount > 0 ? "accent.red" : "text.muted"}>
+            <CircleAlert size={12} />
+            <Text fontSize="xs">{errorCount} diagnostic{errorCount === 1 ? "" : "s"}</Text>
+          </HStack>
+          <HStack gap={2} color="text.muted" display={{ base: "none", sm: "flex" }}>
+            <FlaskConical size={12} />
+            <Text fontSize="xs">{testCount} case{testCount === 1 ? "" : "s"}</Text>
+          </HStack>
         </HStack>
-        <HStack gap={2} color="text.muted" display={{ base: "none", sm: "flex" }}>
-          <FlaskConical size={12} />
-          <Text fontSize="xs">{testCount} case{testCount === 1 ? "" : "s"}</Text>
-        </HStack>
-      </HStack>
+      )}
     </Flex>
   );
 }

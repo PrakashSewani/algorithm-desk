@@ -35,16 +35,23 @@ interface OutputPanelProps {
   onNavigateDiagnostic?: (line: number, column?: number) => void;
 }
 
-type Tab = "results" | "problems" | "stdin";
+type Tab = "results" | "diagnostics" | "stdin";
+type CopyState = "idle" | "copied" | "failed";
 
 export function OutputPanel({ output, isRunning, stdin, onStdinChange, errors, onCollapse, runtimeLabel, languageLabel, onNavigateDiagnostic }: OutputPanelProps) {
   const [activeTab, setActiveTab] = useState<Tab>("results");
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<CopyState>("idle");
 
   useEffect(() => {
-    if (output?.compileErrors) setActiveTab("problems");
+    if (output?.compileErrors) setActiveTab("diagnostics");
     else if (output || isRunning) setActiveTab("results");
   }, [isRunning, output]);
+
+  useEffect(() => {
+    if (copyState === "idle") return;
+    const timeout = window.setTimeout(() => setCopyState("idle"), 2000);
+    return () => window.clearTimeout(timeout);
+  }, [copyState]);
 
   const fullOutput = [output?.compileErrors, output?.stderr, output?.stdout].filter(Boolean).join("\n");
   const allTestsPassed = output?.testResults
@@ -52,13 +59,16 @@ export function OutputPanel({ output, isRunning, stdin, onStdinChange, errors, o
     : false;
 
   const copyOutput = async () => {
-    await navigator.clipboard.writeText(fullOutput);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
+    try {
+      await navigator.clipboard.writeText(fullOutput);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
   };
 
   return (
-    <Box h="100%" display="flex" flexDirection="column" overflow="hidden" bg="bg.panel" aria-live="polite">
+    <Box h="100%" display="flex" flexDirection="column" overflow="hidden" bg="bg.panel">
       <Flex
         alignItems="center"
         justifyContent="space-between"
@@ -73,13 +83,16 @@ export function OutputPanel({ output, isRunning, stdin, onStdinChange, errors, o
         <HStack gap={2} minW={0} overflowX="auto" role="tablist" aria-label="Execution details">
           {([
             ["results", "Results", Terminal],
-            ["problems", `Problems${errors.length ? ` ${errors.length}` : ""}`, AlertCircle],
+            ["diagnostics", `Diagnostics${errors.length ? ` ${errors.length}` : ""}`, AlertCircle],
             ["stdin", "Input", Keyboard],
           ] as const).map(([tab, label, Icon]) => (
             <Button
               key={tab}
+              id={`output-tab-${tab}`}
               role="tab"
+              aria-controls={`output-panel-${tab}`}
               aria-selected={activeTab === tab}
+              tabIndex={activeTab === tab ? 0 : -1}
               size="sm"
               px={3.5}
               variant={activeTab === tab ? "subtle" : "ghost"}
@@ -94,7 +107,7 @@ export function OutputPanel({ output, isRunning, stdin, onStdinChange, errors, o
 
         <HStack gap={3} flexShrink={0}>
           {isRunning && (
-            <HStack gap={2} color="accent.blue">
+            <HStack gap={2} color="accent.blue" role="status" aria-live="polite">
               <Loader2 size={13} className="animate-spin" />
               <Text fontSize="xs" fontWeight="700">Running</Text>
             </HStack>
@@ -105,9 +118,21 @@ export function OutputPanel({ output, isRunning, stdin, onStdinChange, errors, o
             </Text>
           )}
           {fullOutput && (
-            <IconButton aria-label="Copy execution output" title="Copy output" size="sm" variant="ghost" onClick={copyOutput}>
-              {copied ? <Check size={14} /> : <Copy size={14} />}
+            <IconButton
+              aria-label={copyState === "copied" ? "Execution output copied" : copyState === "failed" ? "Could not copy execution output" : "Copy execution output"}
+              title={copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy output"}
+              size="sm"
+              variant="ghost"
+              color={copyState === "copied" ? "accent.green" : copyState === "failed" ? "accent.red" : undefined}
+              onClick={copyOutput}
+            >
+              {copyState === "copied" ? <Check size={14} /> : <Copy size={14} />}
             </IconButton>
+          )}
+          {copyState !== "idle" && (
+            <Text fontSize="xs" color={copyState === "copied" ? "accent.green" : "accent.red"} role="status" aria-live="polite">
+              {copyState === "copied" ? "Copied" : "Copy failed"}
+            </Text>
           )}
           <IconButton aria-label="Collapse console" title="Collapse console" size="sm" variant="ghost" onClick={onCollapse}>
             <PanelBottomClose size={15} />
@@ -117,7 +142,7 @@ export function OutputPanel({ output, isRunning, stdin, onStdinChange, errors, o
 
       <Box flex={1} overflow="auto">
         {activeTab === "results" && (
-          <Box p={5}>
+          <Box id="output-panel-results" role="tabpanel" aria-labelledby="output-tab-results" tabIndex={0} p={5}>
             {isRunning ? (
               <Flex alignItems="center" gap={3} minH="100px">
                 <Loader2 size={18} className="animate-spin" color="currentColor" />
@@ -136,7 +161,7 @@ export function OutputPanel({ output, isRunning, stdin, onStdinChange, errors, o
               <VStack gap={4} align="stretch">
                 {output.timedOut && <ResultNotice tone="warning" title="Execution timed out" detail="The process exceeded the 30 second limit." />}
                 {output.exitCode !== 0 && !output.compileErrors && (
-                  <ResultNotice tone="error" title="Runtime error" detail={output.stderr || "The program exited with an error."} />
+                  <ResultNotice tone="error" title="Runtime error" detail="The program exited with an error." />
                 )}
                 {output.testResults?.details.map((detail, index) => (
                   <Flex
@@ -145,20 +170,28 @@ export function OutputPanel({ output, isRunning, stdin, onStdinChange, errors, o
                     gap={3}
                     p={4}
                     borderRadius="md"
-                    bg={detail.passed ? "#0d2418" : "#2a1215"}
+                    bg={detail.passed ? "accent.green/10" : "accent.red/10"}
                     border="1px solid"
-                    borderColor={detail.passed ? "#166534" : "#7f1d1d"}
+                    borderColor={detail.passed ? "accent.green/30" : "accent.red/30"}
                   >
-                    {detail.passed ? <CheckCircle2 size={16} color="#22c55e" /> : <XCircle size={16} color="#ef4444" />}
+                    <Box color={detail.passed ? "accent.green" : "accent.red"} flexShrink={0}>
+                      {detail.passed ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
+                    </Box>
                     <Box minW={0} flex={1}>
                       <Text fontSize="sm" fontWeight="700" color={detail.passed ? "accent.green" : "accent.red"}>
                         Case {index + 1} {detail.passed ? "passed" : "failed"}
                       </Text>
                       {!detail.passed && (
-                        <Box mt={2} fontFamily="mono" fontSize="xs">
-                          <Text color="text.muted">Expected <Box as="span" color="accent.green">{detail.expected}</Box></Text>
-                          <Text color="text.muted">Received <Box as="span" color="accent.red">{detail.actual}</Box></Text>
-                        </Box>
+                        <VStack mt={3} gap={3} align="stretch" fontFamily="mono" fontSize="xs">
+                          <Box>
+                            <Text mb={1} color="text.muted">Expected</Text>
+                            <Box as="pre" m={0} p={2.5} overflowX="auto" whiteSpace="pre-wrap" overflowWrap="anywhere" borderRadius="sm" bg="accent.green/10" color="accent.green">{detail.expected}</Box>
+                          </Box>
+                          <Box>
+                            <Text mb={1} color="text.muted">Received</Text>
+                            <Box as="pre" m={0} p={2.5} overflowX="auto" whiteSpace="pre-wrap" overflowWrap="anywhere" borderRadius="sm" bg="accent.red/10" color="accent.red">{detail.actual}</Box>
+                          </Box>
+                        </VStack>
                       )}
                     </Box>
                   </Flex>
@@ -166,6 +199,14 @@ export function OutputPanel({ output, isRunning, stdin, onStdinChange, errors, o
                 {output.stdout && !output.testResults && (
                   <Box as="pre" p={3} borderRadius="md" bg="bg.app" border="1px solid" borderColor="border.subtle" fontFamily="mono" fontSize="sm" whiteSpace="pre-wrap" color="text.primary">
                     {output.stdout}
+                  </Box>
+                )}
+                {output.stderr && (
+                  <Box>
+                    <Text mb={1.5} fontSize="xs" fontWeight="700" color="accent.red">Standard error</Text>
+                    <Box as="pre" m={0} p={3} overflowX="auto" borderRadius="md" bg="accent.red/10" border="1px solid" borderColor="accent.red/30" fontFamily="mono" fontSize="sm" whiteSpace="pre-wrap" overflowWrap="anywhere" color="text.primary">
+                      {output.stderr}
+                    </Box>
                   </Box>
                 )}
                 {!output.stdout && !output.stderr && !output.testResults && !output.compileErrors && (
@@ -176,11 +217,11 @@ export function OutputPanel({ output, isRunning, stdin, onStdinChange, errors, o
           </Box>
         )}
 
-        {activeTab === "problems" && (
-          <Box p={4}>
-            {errors.length === 0 ? (
+        {activeTab === "diagnostics" && (
+          <Box id="output-panel-diagnostics" role="tabpanel" aria-labelledby="output-tab-diagnostics" tabIndex={0} p={4}>
+            {errors.length === 0 && !output?.compileErrors ? (
               <Flex direction="column" alignItems="center" justifyContent="center" minH="120px" textAlign="center">
-                <CheckCircle2 size={25} color="#22c55e" opacity={0.35} />
+                <Box color="accent.green" opacity={0.35}><CheckCircle2 size={25} /></Box>
                 <Text mt={2} fontSize="sm" fontWeight="700" color="text.secondary">No diagnostics</Text>
                 <Text mt={1} fontSize="xs" color="text.muted">Diagnostics will appear here as you work.</Text>
               </Flex>
@@ -199,18 +240,25 @@ export function OutputPanel({ output, isRunning, stdin, onStdinChange, errors, o
                     _hover={{ bg: "bg.surface" }}
                     onClick={() => onNavigateDiagnostic?.(error.line, error.column)}
                   >
-                    {error.severity === "error" ? <XCircle size={14} color="#ef4444" /> : <AlertTriangle size={14} color="#facc15" />}
+                    <Box color={error.severity === "error" ? "accent.red" : "accent.yellow"} flexShrink={0}>
+                      {error.severity === "error" ? <XCircle size={14} /> : <AlertTriangle size={14} />}
+                    </Box>
                     <Text fontSize="xs" fontFamily="mono" color="text.muted">{error.line}:{error.column}</Text>
                     <Text fontSize="sm" color="text.primary" truncate>{error.message}</Text>
                   </Flex>
                 ))}
+                {output?.compileErrors && output.compileErrorsList.length === 0 && (
+                  <Box as="pre" m={0} p={3} overflowX="auto" borderRadius="md" bg="accent.red/10" border="1px solid" borderColor="accent.red/30" fontFamily="mono" fontSize="sm" whiteSpace="pre-wrap" overflowWrap="anywhere" color="text.primary">
+                    {output.compileErrors}
+                  </Box>
+                )}
               </VStack>
             )}
           </Box>
         )}
 
         {activeTab === "stdin" && (
-          <Box p={5}>
+          <Box id="output-panel-stdin" role="tabpanel" aria-labelledby="output-tab-stdin" tabIndex={0} p={5}>
             <Text id="program-input-label" display="block" mb={1.5} fontSize="xs" fontWeight="700" color="text.secondary">
               Console input
             </Text>
@@ -236,9 +284,9 @@ export function OutputPanel({ output, isRunning, stdin, onStdinChange, errors, o
 
 function ResultNotice({ tone, title, detail }: { tone: "success" | "warning" | "error"; title: string; detail: string }) {
   const colors = {
-    success: { accent: "accent.green", background: "#0d2418", border: "#166534" },
-    warning: { accent: "accent.yellow", background: "#2a2410", border: "#854d0e" },
-    error: { accent: "accent.red", background: "#2a1215", border: "#7f1d1d" },
+    success: { accent: "accent.green", background: "accent.green/10", border: "accent.green/30" },
+    warning: { accent: "accent.yellow", background: "accent.yellow/10", border: "accent.yellow/30" },
+    error: { accent: "accent.red", background: "accent.red/10", border: "accent.red/30" },
   }[tone];
 
   return (

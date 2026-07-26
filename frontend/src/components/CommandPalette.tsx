@@ -23,6 +23,8 @@ interface Command {
   icon: React.ReactNode;
   shortcut?: string;
   action: () => void;
+  disabled?: boolean;
+  hint?: string;
 }
 
 interface CommandPaletteProps {
@@ -60,10 +62,10 @@ export function CommandPalette({
   const { theme, setTheme } = useTheme();
 
   const commands: Command[] = [
-    { id: "run", label: "Run Code", icon: <Play size={14} />, shortcut: "Ctrl+Enter", action: () => { onRun(); onClose(); } },
+    { id: "run", label: "Run Code", icon: <Play size={14} />, shortcut: "Ctrl+Enter", disabled: !currentFile, hint: "Open a problem first", action: () => { onRun(); onClose(); } },
     { id: "new-solution", label: "New Collection", icon: <FolderPlus size={14} />, shortcut: "Ctrl+N", action: () => { onNewSolution(); onClose(); } },
-    { id: "new-file", label: "New Problem", icon: <Plus size={14} />, action: () => { onNewFile(); onClose(); } },
-    { id: "save", label: "Save Problem", icon: <Save size={14} />, shortcut: "Ctrl+S", action: () => { onSave(); onClose(); } },
+    { id: "new-file", label: "New Problem", icon: <Plus size={14} />, disabled: !currentSolution, hint: "Select a collection first", action: () => { onNewFile(); onClose(); } },
+    { id: "save", label: "Save Problem", icon: <Save size={14} />, shortcut: "Ctrl+S", disabled: !currentFile, hint: "Open a problem first", action: () => { onSave(); onClose(); } },
     { id: "toggle-theme", label: "Toggle Theme", icon: theme === "dark" ? <Sun size={14} /> : <Moon size={14} />, action: () => { setTheme(theme === "dark" ? "light" : "dark"); onClose(); } },
     { id: "toggle-tests", label: "Toggle Test Panel", icon: <FlaskConical size={14} />, shortcut: "Ctrl+Shift+T", action: () => { onToggleTests(); onClose(); } },
     { id: "toggle-sidebar", label: "Toggle Sidebar", icon: <PanelLeft size={14} />, shortcut: "Ctrl+B", action: () => { onToggleSidebar(); onClose(); } },
@@ -99,6 +101,7 @@ export function CommandPalette({
   const executeCommand = useCallback(
     (index: number) => {
       if (filtered[index]) {
+        if (filtered[index].disabled) return;
         filtered[index].action();
       }
     },
@@ -152,11 +155,10 @@ export function CommandPalette({
                   maxW="lg"
                   borderRadius="xl"
                   overflow="hidden"
-                  style={{
-                    background: "#131924",
-                    border: "1px solid #1f2937",
-                    boxShadow: "0 10px 15px -3px rgba(0,0,0,0.6), 0 4px 6px -4px rgba(0,0,0,0.5)",
-                  }}
+                    bg="bg.elevated"
+                    border="1px solid"
+                    borderColor="border.default"
+                    boxShadow="0 18px 60px rgba(0,0,0,0.35)"
                 >
                 {/* Search input */}
                 <Flex
@@ -167,7 +169,7 @@ export function CommandPalette({
                   borderBottom="1px solid"
                   borderColor="border.subtle"
                 >
-                  <Search size={15} color="#546478" />
+                  <Box color="text.muted"><Search size={15} /></Box>
                   <input
                     ref={inputRef}
                     type="text"
@@ -175,12 +177,13 @@ export function CommandPalette({
                     onChange={(e) => setQuery(e.target.value)}
                     onKeyDown={handleKeyDown}
                     placeholder="Type a command or search problems..."
+                    aria-label="Search commands and problems"
                     style={{
                       flex: 1,
                       background: "transparent",
                       fontSize: "14px",
                       outline: "none",
-                      color: "#f0f4f8",
+                      color: "inherit",
                     }}
                   />
                   <Kbd fontSize="2xs">ESC</Kbd>
@@ -203,16 +206,29 @@ export function CommandPalette({
                         px={4}
                         py={2.5}
                         cursor="pointer"
+                        role="button"
+                        tabIndex={cmd.disabled ? -1 : 0}
+                        w="full"
+                        textAlign="left"
+                        aria-disabled={cmd.disabled || undefined}
+                        opacity={cmd.disabled ? 0.5 : 1}
                         transition="all 100ms"
                         bg={i === selectedIndex ? "bg.hover" : "transparent"}
                         _hover={{ bg: "bg.hover" }}
                         onClick={() => executeCommand(i)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            executeCommand(i);
+                          }
+                        }}
                         onMouseEnter={() => setSelectedIndex(i)}
                       >
                         <Box color="text.muted">{cmd.icon}</Box>
                         <Text fontSize="xs" fontWeight="medium" flex={1} color="text.primary">
                           {cmd.label}
                         </Text>
+                        {cmd.disabled && cmd.hint && <Text fontSize="2xs" color="text.muted">{cmd.hint}</Text>}
                         {cmd.shortcut && <Kbd fontSize="2xs">{cmd.shortcut}</Kbd>}
                       </Flex>
                     ))

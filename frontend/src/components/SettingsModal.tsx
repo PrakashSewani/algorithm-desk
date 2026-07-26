@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useId, useRef } from "react";
 import { Box, Flex, Text, Input, Button, HStack } from "@chakra-ui/react";
+import { Dialog, DialogPanel } from "@headlessui/react";
 import * as api from "../api";
 import type { Settings } from "../api";
 
@@ -17,20 +18,26 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const loadingRef = useRef(false);
+  const titleId = useId();
+  const pathId = useId();
+  const migrationLegendId = useId();
 
   useEffect(() => {
     if (open) {
       setError(null);
       setSuccess(null);
       setMode("new-only");
+      loadingRef.current = true;
       setLoading(true);
       api.getSettings().then((s) => {
         setSettings(s);
         setNewPath(s.storagePath);
+        loadingRef.current = false;
         setLoading(false);
-        setTimeout(() => inputRef.current?.focus(), 50);
       }).catch((e) => {
         setError(e.message);
+        loadingRef.current = false;
         setLoading(false);
       });
     }
@@ -42,6 +49,7 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
     e.preventDefault();
     if (!hasChanges) return;
 
+    loadingRef.current = true;
     setLoading(true);
     setError(null);
     setSuccess(null);
@@ -63,37 +71,18 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
     } catch (e: any) {
       setError(e.message);
     } finally {
+      loadingRef.current = false;
       setLoading(false);
     }
   };
 
-  if (!open) return null;
-
   return (
-    <Box
-      position="fixed"
-      inset={0}
-      zIndex={50}
-      display="flex"
-      alignItems="center"
-      justifyContent="center"
-      p={4}
-      bg="black/50"
-      onClick={(e: React.MouseEvent<HTMLDivElement>) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <Box
-        w="full"
-        maxW="md"
-        borderRadius="xl"
-        p={6}
-        bg="bg.elevated"
-        border="1px solid"
-        borderColor="border.default"
-        boxShadow="lg"
-      >
-        <Text fontSize="sm" fontWeight="bold" mb={4} color="text.primary">
+    <Dialog open={open} onClose={() => { if (!loadingRef.current) onClose(); }} initialFocus={inputRef} aria-labelledby={titleId}>
+      <Box position="fixed" inset={0} zIndex={50} bg="black/50" aria-hidden="true" />
+      <Box position="fixed" inset={0} zIndex={50} display="flex" alignItems="center" justifyContent="center" p={4}>
+        <DialogPanel style={{ width: "100%", maxWidth: "28rem" }}>
+          <Box w="full" borderRadius="xl" p={6} bg="bg.elevated" border="1px solid" borderColor="border.default" boxShadow="lg" aria-labelledby={titleId}>
+        <Text id={titleId} fontSize="sm" fontWeight="bold" mb={4} color="text.primary">
           Project Storage Settings
         </Text>
 
@@ -102,15 +91,7 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
         ) : (
           <form onSubmit={handleSubmit}>
             {/* Current path */}
-            <Text
-              fontSize="2xs"
-              fontWeight="bold"
-              textTransform="uppercase"
-              letterSpacing="wider"
-              display="block"
-              mb={1.5}
-              color="text.muted"
-            >
+            <Text fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" display="block" mb={1.5} color="text.muted">
               Current Location
             </Text>
             <Box
@@ -128,18 +109,13 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
             </Box>
 
             {/* New path input */}
-            <Text
-              fontSize="2xs"
-              fontWeight="bold"
-              textTransform="uppercase"
-              letterSpacing="wider"
-              display="block"
-              mb={1.5}
-              color="text.muted"
-            >
-              New Location
-            </Text>
+            <label htmlFor={pathId}>
+              <Text fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" display="block" mb={1.5} color="text.muted">
+                New Location
+              </Text>
+            </label>
             <Input
+              id={pathId}
               ref={inputRef}
               type="text"
               value={newPath}
@@ -149,24 +125,20 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
               size="sm"
               px={2}
               mb={4}
+              disabled={loading}
             />
 
             {/* Migration mode */}
             {hasChanges && (
-              <>
-                <Text
-                  fontSize="2xs"
-                  fontWeight="bold"
-                  textTransform="uppercase"
-                  letterSpacing="wider"
-                  display="block"
-                  mb={2}
-                  color="text.muted"
-                >
-                  Migration
-                </Text>
+              <fieldset disabled={loading} aria-labelledby={migrationLegendId} style={{ border: 0, padding: 0, margin: 0 }}>
+                <legend id={migrationLegendId}>
+                  <Text fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" display="block" mb={2} color="text.muted">
+                    Migration
+                  </Text>
+                </legend>
                 <Flex direction="column" gap={2} mb={4}>
                   <HStack
+                    as="label"
                     gap={3}
                     px={3}
                     py={2.5}
@@ -175,7 +147,6 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
                     border="1px solid"
                     borderColor={mode === "new-only" ? "accent.blue" : "border.subtle"}
                     cursor="pointer"
-                    onClick={() => setMode("new-only")}
                   >
                     <input
                       type="radio"
@@ -193,6 +164,7 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
                     </Box>
                   </HStack>
                   <HStack
+                    as="label"
                     gap={3}
                     px={3}
                     py={2.5}
@@ -201,7 +173,6 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
                     border="1px solid"
                     borderColor={mode === "all" ? "accent.blue" : "border.subtle"}
                     cursor="pointer"
-                    onClick={() => setMode("all")}
                   >
                     <input
                       type="radio"
@@ -219,7 +190,7 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
                     </Box>
                   </HStack>
                 </Flex>
-              </>
+              </fieldset>
             )}
 
             {/* Docker warning */}
@@ -249,7 +220,7 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
                 border="1px solid"
                 borderColor="red.500/30"
               >
-                <Text fontSize="2xs" color="red.400">{error}</Text>
+                <Text role="alert" fontSize="2xs" color="red.400">{error}</Text>
               </Box>
             )}
             {success && (
@@ -262,13 +233,13 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
                 border="1px solid"
                 borderColor="green.500/30"
               >
-                <Text fontSize="2xs" color="green.400">{success}</Text>
+                <Text role="status" fontSize="2xs" color="green.400">{success}</Text>
               </Box>
             )}
 
             {/* Actions */}
             <Flex justify="flex-end" gap={2} mt={5}>
-              <Button size="sm" variant="outline" onClick={onClose} px={4}>
+              <Button size="sm" type="button" variant="outline" onClick={onClose} disabled={loading} px={4}>
                 Close
               </Button>
               <Button
@@ -284,7 +255,9 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
             </Flex>
           </form>
         )}
+          </Box>
+        </DialogPanel>
       </Box>
-    </Box>
+    </Dialog>
   );
 }

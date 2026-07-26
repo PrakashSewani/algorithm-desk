@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Copy, FlaskConical, PanelRightClose, Play, Plus, Trash2 } from "lucide-react";
+import { Copy, FlaskConical, Loader2, PanelRightClose, Play, Plus, Trash2 } from "lucide-react";
 import {
   Box,
   Flex,
@@ -17,9 +17,10 @@ interface TestCasePanelProps {
   onChange: (testCases: TestCase[]) => void;
   onRunAll: () => void;
   onCollapse: () => void;
+  isRunning?: boolean;
 }
 
-export function TestCasePanel({ testCases, onChange, onRunAll, onCollapse }: TestCasePanelProps) {
+export function TestCasePanel({ testCases, onChange, onRunAll, onCollapse, isRunning = false }: TestCasePanelProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
 
   useEffect(() => {
@@ -90,10 +91,11 @@ export function TestCasePanel({ testCases, onChange, onRunAll, onCollapse }: Tes
             px={4}
             colorPalette="blue"
             onClick={onRunAll}
-            disabled={testCases.length === 0}
+            disabled={testCases.length === 0 || isRunning}
+            aria-busy={isRunning}
           >
-            <Play size={15} fill="currentColor" />
-            Run all
+            {isRunning ? <Loader2 size={15} className="animate-spin" /> : <Play size={15} fill="currentColor" />}
+            {isRunning ? "Running" : "Run all"}
           </Button>
         </HStack>
       </Flex>
@@ -115,6 +117,8 @@ export function TestCasePanel({ testCases, onChange, onRunAll, onCollapse }: Tes
       ) : (
         <>
           <HStack
+            role="tablist"
+            aria-label="Test cases"
             gap={2}
             px={4}
             py={3}
@@ -126,13 +130,18 @@ export function TestCasePanel({ testCases, onChange, onRunAll, onCollapse }: Tes
             {testCases.map((testCase, index) => (
               <Button
                 key={index}
+                id={`test-case-tab-${index}`}
+                role="tab"
+                aria-controls={`test-case-panel-${index}`}
+                aria-selected={selectedIndex === index}
+                aria-label={`Test case ${index + 1}`}
+                tabIndex={selectedIndex === index ? 0 : -1}
                 size="sm"
                 minW={10}
                 variant={selectedIndex === index ? "subtle" : "ghost"}
                 colorPalette={selectedIndex === index ? "blue" : "gray"}
                 onClick={() => setSelectedIndex(index)}
                 flexShrink={0}
-                aria-pressed={selectedIndex === index}
               >
                 <Box
                   w={1.5}
@@ -146,7 +155,15 @@ export function TestCasePanel({ testCases, onChange, onRunAll, onCollapse }: Tes
           </HStack>
 
           {selected && (
-            <Box flex={1} overflowY="auto" p={4}>
+            <Box
+              id={`test-case-panel-${selectedIndex}`}
+              role="tabpanel"
+              aria-labelledby={`test-case-tab-${selectedIndex}`}
+              tabIndex={0}
+              flex={1}
+              overflowY="auto"
+              p={4}
+            >
               <Flex alignItems="center" justifyContent="space-between" gap={4} mb={5}>
                 <Box>
                   <Text fontSize="sm" fontWeight="700" color="text.primary">
@@ -181,12 +198,12 @@ export function TestCasePanel({ testCases, onChange, onRunAll, onCollapse }: Tes
 
               <VStack gap={5} align="stretch">
                 <Box>
-                  <Text id="case-input-label" display="block" mb={1.5} fontSize="xs" fontWeight="700" color="text.secondary">
+                  <Text id={`case-input-label-${selectedIndex}`} display="block" mb={1.5} fontSize="xs" fontWeight="700" color="text.secondary">
                     Input
                   </Text>
                   <Textarea
-                    id="case-input"
-                    aria-labelledby="case-input-label"
+                    id={`case-input-${selectedIndex}`}
+                    aria-labelledby={`case-input-label-${selectedIndex}`}
                     value={selected.input}
                     onChange={(event) => updateTestCase("input", event.target.value)}
                     placeholder="Example input"
@@ -197,12 +214,12 @@ export function TestCasePanel({ testCases, onChange, onRunAll, onCollapse }: Tes
                   />
                 </Box>
                 <Box>
-                  <Text id="case-output-label" display="block" mb={1.5} fontSize="xs" fontWeight="700" color="text.secondary">
+                  <Text id={`case-output-label-${selectedIndex}`} display="block" mb={1.5} fontSize="xs" fontWeight="700" color="text.secondary">
                     Expected output
                   </Text>
                   <Textarea
-                    id="case-output"
-                    aria-labelledby="case-output-label"
+                    id={`case-output-${selectedIndex}`}
+                    aria-labelledby={`case-output-label-${selectedIndex}`}
                     value={selected.expectedOutput}
                     onChange={(event) => updateTestCase("expectedOutput", event.target.value)}
                     placeholder="Expected result"
