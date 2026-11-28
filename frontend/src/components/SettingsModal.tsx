@@ -3,6 +3,13 @@ import { Box, Flex, Text, Input, Button, HStack } from "@chakra-ui/react";
 import { Dialog, DialogPanel } from "@headlessui/react";
 import * as api from "../api";
 import type { Settings } from "../api";
+import {
+  FONT_SIZE_OPTIONS,
+  TAB_SIZE_OPTIONS,
+  resetEditorSettings,
+  updateEditorSettings,
+  useEditorSettings,
+} from "../editorSettings";
 
 interface SettingsModalProps {
   open: boolean;
@@ -81,9 +88,15 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
       <Box position="fixed" inset={0} zIndex={50} bg="black/50" aria-hidden="true" />
       <Box position="fixed" inset={0} zIndex={50} display="flex" alignItems="center" justifyContent="center" p={4}>
         <DialogPanel style={{ width: "100%", maxWidth: "28rem" }}>
-          <Box w="full" borderRadius="xl" p={6} bg="bg.elevated" border="1px solid" borderColor="border.default" boxShadow="lg" aria-labelledby={titleId}>
+          <Box w="full" maxH="90vh" overflowY="auto" borderRadius="xl" p={6} bg="bg.elevated" border="1px solid" borderColor="border.default" boxShadow="lg" aria-labelledby={titleId}>
         <Text id={titleId} fontSize="sm" fontWeight="bold" mb={4} color="text.primary">
-          Project Storage Settings
+          Settings
+        </Text>
+
+        <EditorSettingsSection />
+
+        <Text fontSize="xs" fontWeight="bold" mb={3} color="text.primary">
+          Project storage
         </Text>
 
         {loading && !settings ? (
@@ -259,5 +272,60 @@ export function SettingsModal({ open, onClose, onSettingsChanged }: SettingsModa
         </DialogPanel>
       </Box>
     </Dialog>
+  );
+}
+
+function EditorSettingsSection() {
+  const settings = useEditorSettings();
+  const fontSizeId = useId();
+  const tabSizeId = useId();
+  const labelProps = { fontSize: "2xs", fontWeight: "bold", textTransform: "uppercase", letterSpacing: "wider", mb: 1.5, color: "text.muted" } as const;
+
+  return (
+    <Box as="section" aria-label="Editor settings" mb={5} pb={5} borderBottom="1px solid" borderColor="border.subtle">
+      <Flex alignItems="center" justifyContent="space-between" mb={3}>
+        <Text fontSize="xs" fontWeight="bold" color="text.primary">Editor</Text>
+        <Button size="2xs" variant="ghost" color="text.muted" onClick={resetEditorSettings}>Reset to defaults</Button>
+      </Flex>
+      <Flex gap={3}>
+        <Box flex={1}>
+          <label htmlFor={fontSizeId}><Text {...labelProps}>Font size</Text></label>
+          <select id={fontSizeId} className="ide-select" value={settings.fontSize} onChange={(event) => updateEditorSettings({ fontSize: Number(event.target.value) })}>
+            {FONT_SIZE_OPTIONS.map((size) => <option key={size} value={size}>{size}px</option>)}
+          </select>
+        </Box>
+        <Box flex={1}>
+          <label htmlFor={tabSizeId}><Text {...labelProps}>Tab size</Text></label>
+          <select id={tabSizeId} className="ide-select" value={settings.tabSize} onChange={(event) => updateEditorSettings({ tabSize: Number(event.target.value) })}>
+            {TAB_SIZE_OPTIONS.map((size) => <option key={size} value={size}>{size} spaces</option>)}
+          </select>
+        </Box>
+      </Flex>
+      <Flex gap={3} mt={3}>
+        <SettingToggle label="Word wrap" checked={settings.wordWrap} onChange={(wordWrap) => updateEditorSettings({ wordWrap })} />
+        <SettingToggle label="Minimap" checked={settings.minimap} onChange={(minimap) => updateEditorSettings({ minimap })} />
+      </Flex>
+      <Text mt={2} fontSize="2xs" color="text.muted">Changes apply immediately and are saved in this browser.</Text>
+    </Box>
+  );
+}
+
+function SettingToggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <HStack
+      as="label"
+      flex={1}
+      gap={2.5}
+      px={3}
+      py={2}
+      borderRadius="md"
+      bg={checked ? "accent.blue/10" : "bg.surface"}
+      border="1px solid"
+      borderColor={checked ? "accent.blue" : "border.subtle"}
+      cursor="pointer"
+    >
+      <input type="checkbox" role="switch" checked={checked} onChange={(event) => onChange(event.target.checked)} />
+      <Text fontSize="xs" fontWeight="medium" color="text.primary">{label}</Text>
+    </HStack>
   );
 }

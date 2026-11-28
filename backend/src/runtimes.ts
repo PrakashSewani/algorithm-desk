@@ -156,6 +156,34 @@ export function listRuntimeCapabilities(): RuntimeCapability[] {
   }));
 }
 
+const LANGUAGE_INFO: Record<LanguageId, { label: string; monacoLanguage: string; extension: string }> = {
+  csharp: { label: "C#", monacoLanguage: "csharp", extension: ".cs" },
+  python: { label: "Python", monacoLanguage: "python", extension: ".py" },
+  java: { label: "Java", monacoLanguage: "java", extension: ".java" },
+};
+
+/** Shape consumed by the frontend's RuntimeCapabilities ({ languages, limits }). */
+export function getRuntimeCapabilities(limits: Record<string, number>) {
+  const languages = (Object.keys(LANGUAGE_INFO) as LanguageId[]).flatMap((id) => {
+    const entries = runtimes.filter((runtime) => runtime.languageId === id);
+    if (!entries.length) return [];
+    return [{
+      id,
+      ...LANGUAGE_INFO[id],
+      available: true,
+      runtimes: entries.map((runtime, index) => ({
+        id: runtime.runtimeId,
+        label: runtime.displayName,
+        available: true,
+        isDefault: index === 0,
+        sourceFileName: runtime.sourceFileName,
+        executionModes: runtime.executionModes,
+      })),
+    }];
+  });
+  return { languages, limits };
+}
+
 export function getRuntime(languageId: unknown, runtimeId: unknown): RuntimeAdapter {
   const runtime = runtimes.find((candidate) =>
     candidate.languageId === languageId && candidate.runtimeId === runtimeId

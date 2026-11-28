@@ -1,6 +1,8 @@
 import {
   Braces,
+  ChevronRight,
   FlaskConical,
+  Keyboard,
   Moon,
   PanelLeft,
   Play,
@@ -16,7 +18,10 @@ interface HeaderProps {
   currentSolution: string | null;
   currentFile: string | null;
   isRunning: boolean;
+  /** Number of non-empty test cases; the primary Run runs them when > 0. */
+  runnableCaseCount: number;
   onRun: () => void;
+  onRunCustom: () => void;
   onToggleTests: () => void;
   showTestCases: boolean;
   showSidebar: boolean;
@@ -24,9 +29,6 @@ interface HeaderProps {
   showOutput: boolean;
   onToggleOutput: () => void;
   onOpenSettings: () => void;
-  testSummary?: { passed: number; total: number };
-  languageLabel: string;
-  runtimeLabel: string;
 }
 
 export function Header({
@@ -34,7 +36,9 @@ export function Header({
   currentSolution,
   currentFile,
   isRunning,
+  runnableCaseCount,
   onRun,
+  onRunCustom,
   onToggleTests,
   showTestCases,
   showSidebar,
@@ -42,112 +46,104 @@ export function Header({
   showOutput,
   onToggleOutput,
   onOpenSettings,
-  testSummary,
-  languageLabel,
-  runtimeLabel,
 }: HeaderProps) {
   const { theme, setTheme } = useTheme();
   const hasFile = Boolean(currentSolution && currentFile);
+  const runsCases = runnableCaseCount > 0;
+  const runLabel = runsCases ? "Run cases" : "Run";
+  const runTitle = runsCases
+    ? `Run all ${runnableCaseCount} test case${runnableCaseCount === 1 ? "" : "s"} (Ctrl+Enter)`
+    : "Run with custom input (Ctrl+Enter)";
 
   return (
     <Flex
       as="header"
-      px={{ base: 2.5, sm: 4, md: 5 }}
-      h="68px"
+      px={{ base: 2, sm: 3, md: 4 }}
+      h="52px"
+      minH="52px"
       alignItems="center"
       justifyContent="space-between"
-      gap={{ base: 2, md: 5 }}
+      gap={{ base: 2, md: 4 }}
       flexShrink={0}
       bg="bg.panel"
       borderBottom="1px solid"
       borderColor="border.subtle"
     >
-      <HStack gap={{ base: 2, sm: 3 }} minW={0} flex={1}>
+      <HStack gap={{ base: 1.5, sm: 2.5 }} minW={0} flex={1}>
         {hasCollections && (
           <IconButton
             aria-label={showSidebar ? "Hide practice library" : "Show practice library"}
-            title={showSidebar ? "Hide practice library" : "Show practice library"}
-            size="md"
+            title={showSidebar ? "Hide practice library (Ctrl+B)" : "Show practice library (Ctrl+B)"}
+            size="sm"
             variant={showSidebar ? "subtle" : "ghost"}
             colorPalette={showSidebar ? "blue" : "gray"}
             flexShrink={0}
             onClick={onToggleSidebar}
           >
-            <PanelLeft size={18} />
+            <PanelLeft size={17} />
           </IconButton>
         )}
 
-        <Box
-          w={9}
-          h={9}
-          borderRadius="md"
-          display={{ base: "none", lg: "flex" }}
-          alignItems="center"
-          justifyContent="center"
-          bg="bg.elevated"
-          color="text.accent"
-          border="1px solid"
-          borderColor="border.default"
-          flexShrink={0}
-          aria-hidden="true"
-        >
-          <Braces size={18} />
-        </Box>
-
-        <Box minW={0}>
-          <Text fontSize="sm" fontWeight="700" letterSpacing="-0.02em" color="text.primary" truncate>
-            {hasFile ? currentFile : "Algorithm Desk"}
-          </Text>
-          <Text fontSize="xs" color="text.muted" truncate display={{ base: "none", sm: "block" }}>
-            {hasFile
-              ? `${currentSolution} · ${languageLabel} / ${runtimeLabel}`
-              : "Multilingual practice workspace"}
-          </Text>
-        </Box>
+        {hasFile ? (
+          <HStack as="nav" aria-label="Breadcrumb" gap={1} minW={0} fontSize="sm">
+            <Text
+              as="button"
+              bg="transparent"
+              border="none"
+              p={0}
+              cursor="pointer"
+              color="text.muted"
+              truncate
+              maxW={{ base: "90px", sm: "200px" }}
+              display={{ base: "none", sm: "block" }}
+              _hover={{ color: "text.primary" }}
+              onClick={() => { if (!showSidebar) onToggleSidebar(); }}
+              title={`Show ${currentSolution} in the library`}
+            >
+              {currentSolution}
+            </Text>
+            <Box color="text.muted" flexShrink={0} display={{ base: "none", sm: "block" }} aria-hidden="true">
+              <ChevronRight size={14} />
+            </Box>
+            <Text fontWeight="700" letterSpacing="-0.01em" color="text.primary" truncate aria-current="page">
+              {currentFile}
+            </Text>
+          </HStack>
+        ) : (
+          <HStack gap={2} minW={0}>
+            <Box color="text.accent" display={{ base: "none", sm: "block" }} aria-hidden="true">
+              <Braces size={17} />
+            </Box>
+            <Text fontSize="sm" fontWeight="700" letterSpacing="-0.02em" color="text.primary" truncate>
+              Algorithm Desk
+            </Text>
+          </HStack>
+        )}
       </HStack>
 
-      <Flex minW={0} maxW={{ base: "62%", md: "none" }} alignItems="center" gap={{ base: 1.5, md: 3 }}>
+      <Flex minW={0} alignItems="center" gap={{ base: 1, md: 2 }}>
         <HStack
           as="nav"
           aria-label="Workspace controls"
-          gap={{ base: 1, md: 3 }}
+          gap={{ base: 0.5, md: 1 }}
           minW={0}
           overflowX="auto"
           overscrollBehaviorX="contain"
           scrollbarWidth="none"
           css={{ "&::-webkit-scrollbar": { display: "none" } }}
         >
-          {testSummary && (
-            <HStack
-              gap={2}
-              px={3.5}
-              h={9}
-              borderRadius="md"
-              bg={testSummary.passed === testSummary.total ? "accent.green/10" : "accent.yellow/10"}
-              color={testSummary.passed === testSummary.total ? "accent.green" : "accent.yellow"}
-              display={{ base: "none", md: "flex" }}
-              flexShrink={0}
-              aria-label={`${testSummary.passed} of ${testSummary.total} tests passed`}
-            >
-              <Box w={1.5} h={1.5} borderRadius="full" bg="currentColor" aria-hidden="true" />
-              <Text fontSize="xs" fontWeight="700" fontFamily="mono">
-                {testSummary.passed}/{testSummary.total} passed
-              </Text>
-            </HStack>
-          )}
-
           {hasFile && (
             <Button
               aria-label={showTestCases ? "Hide test cases" : "Show test cases"}
-              title={showTestCases ? "Hide test cases" : "Show test cases"}
-              size="md"
+              title={showTestCases ? "Hide test cases (Ctrl+Shift+T)" : "Show test cases (Ctrl+Shift+T)"}
+              size="sm"
               variant={showTestCases ? "subtle" : "ghost"}
               colorPalette={showTestCases ? "blue" : "gray"}
               onClick={onToggleTests}
-              px={{ base: 3, md: 4 }}
+              px={{ base: 2, md: 3 }}
               flexShrink={0}
             >
-              <FlaskConical size={16} />
+              <FlaskConical size={15} />
               <Text display={{ base: "none", md: "inline" }}>Cases</Text>
             </Button>
           )}
@@ -156,55 +152,71 @@ export function Header({
             <IconButton
               aria-label={showOutput ? "Hide output console" : "Show output console"}
               title={showOutput ? "Hide output console" : "Show output console"}
-              size="md"
+              size="sm"
               variant={showOutput ? "subtle" : "ghost"}
               colorPalette={showOutput ? "blue" : "gray"}
               flexShrink={0}
               onClick={onToggleOutput}
             >
-              <TerminalSquare size={17} />
+              <TerminalSquare size={16} />
             </IconButton>
           )}
 
           <IconButton
             aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
             title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-            size="md"
+            size="sm"
             variant="ghost"
             flexShrink={0}
             onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
           >
-            {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
           </IconButton>
 
           <IconButton
             aria-label="Open workspace settings"
             title="Open workspace settings"
-            size="md"
+            size="sm"
             variant="ghost"
             flexShrink={0}
             onClick={onOpenSettings}
           >
-            <Settings size={17} />
+            <Settings size={16} />
           </IconButton>
         </HStack>
 
         {hasFile && (
-          <Button
-            aria-label={isRunning ? `Running ${languageLabel} solution` : `Run ${languageLabel} solution`}
-            size="md"
-            colorPalette="blue"
-            onClick={onRun}
-            loading={isRunning}
-            loadingText="Running"
-            minW={{ base: "46px", md: "108px" }}
-            px={{ base: 3, md: 5 }}
-            flexShrink={0}
-            boxShadow="0 8px 24px rgba(59, 130, 246, 0.14)"
-          >
-            {!isRunning && <Play size={16} fill="currentColor" />}
-            <Text display={{ base: "none", md: "inline" }}>Run {languageLabel}</Text>
-          </Button>
+          <HStack gap={0} flexShrink={0} role="group" aria-label="Run">
+            <Button
+              aria-label={isRunning ? "Running solution" : runTitle}
+              title={runTitle}
+              size="sm"
+              colorPalette="blue"
+              onClick={onRun}
+              loading={isRunning}
+              loadingText={<Text as="span" display={{ base: "none", md: "inline" }}>Running</Text>}
+              minW={{ base: "40px", md: "104px" }}
+              px={{ base: 2.5, md: 4 }}
+              borderEndRadius={0}
+            >
+              {!isRunning && <Play size={14} fill="currentColor" />}
+              <Text as="span" display={{ base: "none", md: "inline" }}>{runLabel}</Text>
+            </Button>
+            <IconButton
+              aria-label="Run with custom input"
+              title="Run with custom input (Ctrl+Shift+Enter)"
+              size="sm"
+              colorPalette="blue"
+              variant="subtle"
+              onClick={onRunCustom}
+              disabled={isRunning}
+              borderStartRadius={0}
+              borderStartWidth="1px"
+              borderColor="accent.blue/40"
+            >
+              <Keyboard size={15} />
+            </IconButton>
+          </HStack>
         )}
       </Flex>
     </Flex>
