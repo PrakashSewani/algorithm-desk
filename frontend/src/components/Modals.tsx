@@ -1,7 +1,9 @@
 import { useState, useEffect, useId, useRef } from "react";
 import { Box, Flex, Text, Input, Button } from "@chakra-ui/react";
 import { Dialog, DialogPanel } from "@headlessui/react";
-import type { ExecutionMode, LanguageCapability, LanguageId } from "../api";
+import { IDENTIFIER_PATTERN, toIdentifier } from "../api";
+import type { Difficulty, ExecutionMode, LanguageCapability, LanguageId } from "../api";
+import { readNewProblemPrefs, writeNewProblemPrefs } from "../prefs";
 
 interface ModalProps {
   open: boolean;
@@ -85,6 +87,7 @@ export type CreationCallback<T> = (values: T) => void | Promise<void>;
 
 export function NewSolutionModal({ open, onClose, onSubmit }: ModalProps & { onSubmit: CreationCallback<string> }) {
   const [name, setName] = useState("");
+  const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -92,10 +95,16 @@ export function NewSolutionModal({ open, onClose, onSubmit }: ModalProps & { onS
   const titleId = useId();
   const nameId = useId();
   const errorId = useId();
+  const previewId = useId();
+  const validationId = useId();
+  const identifier = toIdentifier(name);
+  const validation = identifierError(name, "collection");
+  const showValidation = touched && validation !== null;
 
   useEffect(() => {
     if (open) {
       setName("");
+      setTouched(false);
       submittingRef.current = false;
       setSubmitting(false);
       setError(null);
@@ -104,12 +113,16 @@ export function NewSolutionModal({ open, onClose, onSubmit }: ModalProps & { onS
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submittingRef.current || !name.trim()) return;
+    setTouched(true);
+    if (submittingRef.current || validation) {
+      if (validation) inputRef.current?.focus();
+      return;
+    }
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
-      await onSubmit(name);
+      await onSubmit(identifier);
     } catch (submissionError) {
       setError(submissionError instanceof Error ? submissionError.message : "Could not create the collection.");
     } finally {
@@ -127,7 +140,7 @@ export function NewSolutionModal({ open, onClose, onSubmit }: ModalProps & { onS
         <Text id={titleId} fontSize="sm" fontWeight="bold" mb={4} color="text.primary">
           New Collection
         </Text>
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <label htmlFor={nameId}>
             <Text fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" display="block" mb={1.5} color="text.muted">
               Collection Name
@@ -139,13 +152,18 @@ export function NewSolutionModal({ open, onClose, onSubmit }: ModalProps & { onS
             type="text"
             value={name}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setName(e.target.value)}
-            placeholder="e.g. LeetCodeProblems, GraphAlgorithms"
-            fontFamily="mono"
+            onBlur={() => { if (name) setTouched(true); }}
+            placeholder="e.g. Graph Algorithms, LeetCode Daily"
             size="sm"
             px={2}
             disabled={submitting}
-            aria-describedby={error ? errorId : undefined}
+            aria-invalid={showValidation || undefined}
+            aria-describedby={[previewId, showValidation ? validationId : null, error ? errorId : null].filter(Boolean).join(" ")}
           />
+          <Text id={previewId} mt={1.5} fontSize="2xs" color="text.muted">
+            Saved as <Box as="span" fontFamily="mono" color="text.secondary">{identifier || "…"}</Box>
+          </Text>
+          {showValidation && <Text id={validationId} mt={1} fontSize="2xs" color="accent.red">{validation}</Text>}
           {error && <Text id={errorId} role="alert" mt={2} fontSize="2xs" color="accent.red">{error}</Text>}
           <Flex justify="flex-end" gap={2} mt={5}>
             <Button size="sm" type="button" variant="outline" onClick={onClose} disabled={submitting} px={4}>
@@ -155,7 +173,7 @@ export function NewSolutionModal({ open, onClose, onSubmit }: ModalProps & { onS
               size="sm"
               type="submit"
               colorPalette="green"
-              disabled={!name.trim() || submitting}
+              disabled={!name.trim() || submitting || (touched && validation !== null)}
               loading={submitting}
               loadingText="Creating"
               px={4}
@@ -172,11 +190,42 @@ export function NewSolutionModal({ open, onClose, onSubmit }: ModalProps & { onS
 }
 
 export interface NewProblemValues {
+  /** Saved identifier (already passed through toIdentifier). */
   name: string;
+  /** What the user typed, e.g. "Two Sum". */
+  displayName: string;
   languageId: LanguageId;
   runtimeId: string;
   executionMode: ExecutionMode;
   useStarter: boolean;
+  difficulty: Difficulty | null;
+  tags: string[];
+}
+
+/** Validation message for the identifier derived from `display`, or null when it is valid. */
+export function identifierError(display: string, noun: string): string | null {
+  if (!display.trim()) return `Enter a ${noun} name.`;
+  const identifier = toIdentifier(display);
+  if (!identifier) return "Use at least one letter or number.";
+  if (!IDENTIFIER_PATTERN.test(identifier)) return "Names must start with a letter or number and be at most 100 characters.";
+  return null;
+}
+
+export function normalizeTags(input: string | string[]): string[] {
+  const parts = Array.isArray(input) ? input : input.split(",");
+  const out: string[] = [];
+  for (const part of parts) {
+    const tag = part.trim().toLowerCase().slice(0, 30);
+    if (tag && !out.includes(tag)) out.push(tag);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+function pickRuntime(language: LanguageCapability | undefined, preferred?: string) {
+  if (!language) return "";
+  const preferredRuntime = preferred ? language.runtimes.find((item) => item.id === preferred && item.available) : undefined;
+  return (preferredRuntime || language.runtimes.find((item) => item.available && item.isDefault) || language.runtimes.find((item) => item.available))?.id || "";
 }
 
 export function NewProblemModal({
@@ -187,10 +236,13 @@ export function NewProblemModal({
   languages,
 }: ModalProps & { onSubmit: CreationCallback<NewProblemValues>; solutionName: string | null; languages: LanguageCapability[] }) {
   const [name, setName] = useState("");
+  const [touched, setTouched] = useState(false);
   const [languageId, setLanguageId] = useState<LanguageId>("csharp");
   const [runtimeId, setRuntimeId] = useState("");
   const [executionMode, setExecutionMode] = useState<ExecutionMode>("stdin");
   const [useStarter, setUseStarter] = useState(true);
+  const [difficulty, setDifficulty] = useState<Difficulty | "">("");
+  const [tagsText, setTagsText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -198,33 +250,54 @@ export function NewProblemModal({
   const titleId = useId();
   const nameId = useId();
   const normalizedId = useId();
+  const validationId = useId();
   const errorId = useId();
   const starterLabelId = useId();
-  const normalizedName = name.trim().replace(/[^a-zA-Z0-9_-]/g, "");
+  const tagsId = useId();
+  const identifier = toIdentifier(name);
+  const validation = identifierError(name, "problem");
+  const showValidation = touched && validation !== null;
 
   useEffect(() => {
-    if (open) {
-      setName("");
-      const language = languages.find((item) => item.available) || languages[0];
-      const runtime = language?.runtimes.find((item) => item.available && item.isDefault) || language?.runtimes.find((item) => item.available);
-      if (language) setLanguageId(language.id);
-      setRuntimeId(runtime?.id || "");
-      setExecutionMode("stdin");
-      setUseStarter(true);
-      submittingRef.current = false;
-      setSubmitting(false);
-      setError(null);
-    }
+    if (!open) return;
+    const prefs = readNewProblemPrefs();
+    setName("");
+    setTouched(false);
+    const remembered = languages.find((item) => item.id === prefs.languageId && item.available);
+    const language = remembered || languages.find((item) => item.available) || languages[0];
+    if (language) setLanguageId(language.id);
+    setRuntimeId(pickRuntime(language, remembered ? prefs.runtimeId : undefined));
+    setExecutionMode(prefs.executionMode === "tests" ? "tests" : "stdin");
+    setUseStarter(prefs.useStarter !== false);
+    setDifficulty("");
+    setTagsText("");
+    submittingRef.current = false;
+    setSubmitting(false);
+    setError(null);
   }, [languages, open]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submittingRef.current || !normalizedName || !runtimeId) return;
+    setTouched(true);
+    if (submittingRef.current || validation || !runtimeId) {
+      if (validation) inputRef.current?.focus();
+      return;
+    }
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
+    writeNewProblemPrefs({ languageId, runtimeId, useStarter, executionMode });
     try {
-      await onSubmit({ name: normalizedName, languageId, runtimeId, executionMode, useStarter });
+      await onSubmit({
+        name: identifier,
+        displayName: name.trim(),
+        languageId,
+        runtimeId,
+        executionMode,
+        useStarter,
+        difficulty: difficulty || null,
+        tags: normalizeTags(tagsText),
+      });
     } catch (submissionError) {
       setError(submissionError instanceof Error ? submissionError.message : "Could not create the problem.");
     } finally {
@@ -232,6 +305,8 @@ export function NewProblemModal({
       setSubmitting(false);
     }
   };
+
+  const describedBy = [normalizedId, showValidation ? validationId : null, error ? errorId : null].filter(Boolean).join(" ");
 
   return (
     <Dialog open={open} onClose={() => { if (!submittingRef.current) onClose(); }} initialFocus={inputRef} aria-labelledby={titleId}>
@@ -247,7 +322,7 @@ export function NewProblemModal({
             in {solutionName}
           </Text>
         )}
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <label htmlFor={nameId}>
             <Text fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" display="block" mb={1.5} color="text.muted">
               Problem Name
@@ -259,23 +334,24 @@ export function NewProblemModal({
             type="text"
             value={name}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setName(e.target.value)}
+            onBlur={() => { if (name) setTouched(true); }}
             placeholder="e.g. Two Sum, Merge Sort"
-            fontFamily="mono"
             size="sm"
             px={2}
             disabled={submitting}
-            aria-describedby={`${normalizedId}${error ? ` ${errorId}` : ""}`}
+            aria-invalid={showValidation || undefined}
+            aria-describedby={describedBy}
           />
-          <Text id={normalizedId} mt={1.5} fontSize="2xs" color={normalizedName ? "text.muted" : "accent.red"}>
-            Identifier: <Box as="span" fontFamily="mono">{normalizedName || "No valid identifier"}</Box>
+          <Text id={normalizedId} mt={1.5} fontSize="2xs" color="text.muted">
+            Saved as <Box as="span" fontFamily="mono" color={identifier ? "text.secondary" : "text.muted"}>{identifier || "…"}</Box>
           </Text>
+          {showValidation && <Text id={validationId} mt={1} fontSize="2xs" color="accent.red">{validation}</Text>}
           <Flex gap={3} mt={4} direction={{ base: "column", sm: "row" }}>
             <FieldSelect label="Language" value={languageId} disabled={submitting} onChange={(value) => {
               const nextLanguage = value as LanguageId;
               const capability = languages.find((item) => item.id === nextLanguage);
-              const runtime = capability?.runtimes.find((item) => item.available && item.isDefault) || capability?.runtimes.find((item) => item.available);
               setLanguageId(nextLanguage);
-              setRuntimeId(runtime?.id || "");
+              setRuntimeId(pickRuntime(capability));
             }}>
               {languages.map((language) => <option key={language.id} value={language.id} disabled={!language.available}>{language.label}{language.available ? "" : " (unavailable)"}</option>)}
             </FieldSelect>
@@ -295,6 +371,30 @@ export function NewProblemModal({
               </Button>
             </Box>
           </Flex>
+          <Flex gap={3} mt={4} direction={{ base: "column", sm: "row" }}>
+            <FieldSelect label="Difficulty (optional)" value={difficulty} disabled={submitting} onChange={(value) => setDifficulty(value as Difficulty | "")}>
+              <option value="">Not set</option>
+              <option value="easy">Easy</option>
+              <option value="medium">Medium</option>
+              <option value="hard">Hard</option>
+            </FieldSelect>
+            <Box flex={1}>
+              <label htmlFor={tagsId}>
+                <Text fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" mb={1.5} color="text.muted">Tags (optional)</Text>
+              </label>
+              <Input
+                id={tagsId}
+                type="text"
+                value={tagsText}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setTagsText(e.target.value)}
+                placeholder="arrays, hashing"
+                size="sm"
+                px={2}
+                h="36px"
+                disabled={submitting}
+              />
+            </Box>
+          </Flex>
           {error && <Text id={errorId} role="alert" mt={4} fontSize="2xs" color="accent.red">{error}</Text>}
           <Flex justify="flex-end" gap={2} mt={5}>
             <Button size="sm" type="button" variant="outline" onClick={onClose} disabled={submitting} px={4}>
@@ -304,7 +404,7 @@ export function NewProblemModal({
               size="sm"
               type="submit"
               colorPalette="green"
-              disabled={!normalizedName || !runtimeId || submitting}
+              disabled={!runtimeId || submitting || (touched && validation !== null)}
               loading={submitting}
               loadingText="Creating"
               px={4}
@@ -313,6 +413,131 @@ export function NewProblemModal({
             </Button>
           </Flex>
         </form>
+          </Box>
+        </DialogPanel>
+      </Box>
+    </Dialog>
+  );
+}
+
+interface RenameModalProps extends ModalProps {
+  kind: "collection" | "problem";
+  /** Current identifier. */
+  currentName: string;
+  /** Receives the new identifier (already passed through toIdentifier). Throw to show an error. */
+  onSubmit: (newName: string) => void | Promise<void>;
+  /** Optional externally-managed error (e.g. 409 conflict). */
+  error?: string | null;
+}
+
+export function RenameModal({ open, onClose, kind, currentName, onSubmit, error: externalError }: RenameModalProps) {
+  const [name, setName] = useState(currentName);
+  const [touched, setTouched] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
+  const titleId = useId();
+  const nameId = useId();
+  const previewId = useId();
+  const validationId = useId();
+  const errorId = useId();
+  const noun = kind === "collection" ? "collection" : "problem";
+  const identifier = toIdentifier(name);
+  const validation = identifierError(name, noun);
+  const unchanged = identifier === currentName;
+  const showValidation = touched && validation !== null;
+  const shownError = error || externalError || null;
+
+  useEffect(() => {
+    if (!open) return;
+    setName(currentName);
+    setTouched(false);
+    setError(null);
+    submittingRef.current = false;
+    setSubmitting(false);
+    requestAnimationFrame(() => inputRef.current?.select());
+  }, [open, currentName]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTouched(true);
+    if (submittingRef.current || validation) {
+      if (validation) inputRef.current?.focus();
+      return;
+    }
+    if (unchanged) {
+      onClose();
+      return;
+    }
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onSubmit(identifier);
+    } catch (submissionError) {
+      setError(submissionError instanceof Error ? submissionError.message : `Could not rename the ${noun}.`);
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const describedBy = [previewId, showValidation ? validationId : null, shownError ? errorId : null].filter(Boolean).join(" ");
+
+  return (
+    <Dialog open={open} onClose={() => { if (!submittingRef.current) onClose(); }} initialFocus={inputRef} aria-labelledby={titleId}>
+      <Box position="fixed" inset={0} zIndex={50} bg="black/50" aria-hidden="true" />
+      <Box position="fixed" inset={0} zIndex={50} display="flex" alignItems="center" justifyContent="center" p={4}>
+        <DialogPanel style={{ width: "100%", maxWidth: "24rem" }}>
+          <Box w="full" borderRadius="xl" p={6} bg="bg.elevated" border="1px solid" borderColor="border.default" boxShadow="lg">
+            <Text id={titleId} fontSize="sm" fontWeight="bold" mb={1} color="text.primary">
+              Rename {noun}
+            </Text>
+            <Text fontSize="xs" color="text.muted" mb={4}>
+              Currently <Box as="span" fontFamily="mono" color="text.secondary">{currentName}</Box>
+            </Text>
+            <form onSubmit={handleSubmit} noValidate>
+              <label htmlFor={nameId}>
+                <Text fontSize="2xs" fontWeight="bold" textTransform="uppercase" letterSpacing="wider" display="block" mb={1.5} color="text.muted">
+                  New name
+                </Text>
+              </label>
+              <Input
+                id={nameId}
+                ref={inputRef}
+                type="text"
+                value={name}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setName(e.target.value)}
+                onBlur={() => setTouched(true)}
+                size="sm"
+                px={2}
+                disabled={submitting}
+                aria-invalid={showValidation || undefined}
+                aria-describedby={describedBy}
+              />
+              <Text id={previewId} mt={1.5} fontSize="2xs" color="text.muted">
+                Saved as <Box as="span" fontFamily="mono" color="text.secondary">{identifier || "…"}</Box>
+              </Text>
+              {showValidation && <Text id={validationId} mt={1} fontSize="2xs" color="accent.red">{validation}</Text>}
+              {shownError && <Text id={errorId} role="alert" mt={3} fontSize="2xs" color="accent.red">{shownError}</Text>}
+              <Flex justify="flex-end" gap={2} mt={5}>
+                <Button size="sm" type="button" variant="outline" onClick={onClose} disabled={submitting} px={4}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  type="submit"
+                  colorPalette="blue"
+                  disabled={submitting || unchanged || (touched && validation !== null)}
+                  loading={submitting}
+                  loadingText="Renaming"
+                  px={4}
+                >
+                  Rename
+                </Button>
+              </Flex>
+            </form>
           </Box>
         </DialogPanel>
       </Box>

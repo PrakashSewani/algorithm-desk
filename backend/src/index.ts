@@ -9,25 +9,37 @@ import {
   getFile,
   saveFile,
   deleteFile,
+  renameFile,
+  exportSolution,
+  importSolution,
   migrateFlatFiles,
   migrateProjects,
+  HttpError,
 } from "./fileService.js";
+import { DEFAULT_TIME_LIMIT_MS, MAX_TIME_LIMIT_MS, MIN_TIME_LIMIT_MS } from "./limits.js";
 import { executeCode, lintCode } from "./executor.js";
 import { getConfig, updateConfig } from "./configService.js";
 import {
   getRuntime,
   isExecutionMode,
   isLanguageId,
-  listRuntimeCapabilities,
+  getRuntimeCapabilities,
 } from "./runtimes.js";
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: "2mb" }));
+const IMPORT_ROUTE = "/api/solutions/import";
+const jsonBody = express.json({ limit: "2mb" });
+// Collection exports can carry snapshots for many problems, so the import route gets a larger cap.
+const importJsonBody = express.json({ limit: "25mb" });
+app.use((req, res, next) => (req.method === "POST" && req.path === IMPORT_ROUTE ? next() : jsonBody(req, res, next)));
 
 const PORT = process.env.PORT || 3001;
 
 function statusForError(error: any): number {
+  if (error instanceof HttpError) return error.status;
+  if (error?.code === "ENOENT") return 404;
+  if (error?.code === "EEXIST") return 409;
   return /Invalid|required|Unsupported|must be/.test(error?.message || "") ? 400 : 500;
 }
 
@@ -63,6 +75,25 @@ app.post("/api/solutions", async (req, res) => {
     if (!name) return res.status(400).json({ error: "Name is required" });
     await createSolution(name);
     res.json({ success: true });
+  } catch (e: any) {
+    res.status(statusForError(e)).json({ error: e.message });
+  }
+});
+
+app.get("/api/solutions/:name/export", async (req, res) => {
+  try {
+    const data = await exportSolution(req.params.name);
+    res.setHeader("Content-Disposition", `attachment; filename="${data.name}.algorithm-desk.json"`);
+    res.json(data);
+  } catch (e: any) {
+    res.status(statusForError(e)).json({ error: e.message });
+  }
+});
+
+app.post(IMPORT_ROUTE, importJsonBody, async (req, res) => {
+  try {
+    const result = await importSolution(req.body, req.body?.name ?? undefined);
+    res.status(201).json(result);
   } catch (e: any) {
     res.status(statusForError(e)).json({ error: e.message });
   }
@@ -119,6 +150,12 @@ app.post("/api/solutions/:solution/files/:file", async (req, res) => {
       sourceFileName = "Main.cs",
       executionMode = "stdin",
       scratchStdin = "",
+      statement,
+      difficulty,
+      tags,
+      status,
+      snapshots,
+      timeLimitMs,
     } = req.body;
     if (typeof code !== "string") return res.status(400).json({ error: "code is required" });
     if (!isLanguageId(languageId)) return res.status(400).json({ error: "Invalid languageId" });
@@ -134,8 +171,27 @@ app.post("/api/solutions/:solution/files/:file", async (req, res) => {
       sourceFileName,
       executionMode,
       scratchStdin,
+      statement,
+      difficulty,
+      tags,
+      status,
+      snapshots,
+      timeLimitMs,
     });
     res.json({ success: true, metadata });
+  } catch (e: any) {
+    res.status(statusForError(e)).json({ error: e.message });
+  }
+});
+
+app.put("/api/solutions/:solution/files/:file", async (req, res) => {
+  try {
+    const { newName } = req.body ?? {};
+    if (typeof newName !== "string" || !newName.trim()) {
+      return res.status(400).json({ error: "newName is required" });
+    }
+    await renameFile(req.params.solution, req.params.file, newName);
+    res.status(204).end();
   } catch (e: any) {
     res.status(statusForError(e)).json({ error: e.message });
   }
@@ -191,7 +247,11 @@ app.post("/api/settings/migrate", async (req, res) => {
 // --- Execution ---
 
 app.get("/api/runtimes", (_req, res) => {
-  res.json(listRuntimeCapabilities());
+  res.json(getRuntimeCapabilities({
+    defaultTimeLimitMs: DEFAULT_TIME_LIMIT_MS,
+    minTimeLimitMs: MIN_TIME_LIMIT_MS,
+    maxTimeLimitMs: MAX_TIME_LIMIT_MS,
+  }));
 });
 
 app.post("/api/execute", async (req, res) => {
@@ -203,6 +263,7 @@ app.post("/api/execute", async (req, res) => {
       code,
       testCases = [],
       stdin = "",
+      timeLimitMs,
     } = req.body;
     if (typeof code !== "string") return res.status(400).json({ error: "code is required" });
     if (!isLanguageId(languageId)) return res.status(400).json({ error: "Invalid languageId" });
@@ -210,13 +271,17 @@ app.post("/api/execute", async (req, res) => {
     if (typeof runtimeId !== "string") return res.status(400).json({ error: "Invalid runtimeId" });
     getRuntime(languageId, runtimeId);
     if (typeof stdin !== "string") return res.status(400).json({ error: "Invalid stdin" });
+    if (timeLimitMs != null && (typeof timeLimitMs !== "number" || !Number.isFinite(timeLimitMs))) {
+      return res.status(400).json({ error: "Invalid timeLimitMs" });
+    }
     const result = await executeCode(
       languageId,
       runtimeId,
       executionMode,
       code,
       parseTestCases(testCases),
-      stdin
+      stdin,
+      timeLimitMs ?? undefined
     );
     res.json(result);
   } catch (e: any) {

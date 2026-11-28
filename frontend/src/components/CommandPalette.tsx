@@ -12,6 +12,12 @@ import {
   Folder,
   Sun,
   Moon,
+  TerminalSquare,
+  Pencil,
+  Download,
+  Upload,
+  Keyboard,
+  FileText,
 } from "lucide-react";
 import { Box, Flex, HStack, Text, Kbd } from "@chakra-ui/react";
 import { useTheme } from "next-themes";
@@ -40,6 +46,13 @@ interface CommandPaletteProps {
   onToggleTests: () => void;
   onToggleSidebar: () => void;
   onSave: () => void;
+  /** Optional commands — each is only listed when its handler is provided. */
+  onRunCustom?: () => void;
+  onRenameProblem?: () => void;
+  onExportCollection?: () => void;
+  onImportCollection?: () => void;
+  onShowShortcuts?: () => void;
+  onToggleStatement?: () => void;
 }
 
 export function CommandPalette({
@@ -55,6 +68,12 @@ export function CommandPalette({
   onToggleTests,
   onToggleSidebar,
   onSave,
+  onRunCustom,
+  onRenameProblem,
+  onExportCollection,
+  onImportCollection,
+  onShowShortcuts,
+  onToggleStatement,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -70,6 +89,16 @@ export function CommandPalette({
     { id: "toggle-tests", label: "Toggle Test Panel", icon: <FlaskConical size={14} />, shortcut: "Ctrl+Shift+T", action: () => { onToggleTests(); onClose(); } },
     { id: "toggle-sidebar", label: "Toggle Sidebar", icon: <PanelLeft size={14} />, shortcut: "Ctrl+B", action: () => { onToggleSidebar(); onClose(); } },
   ];
+
+  const optional: (Command | null)[] = [
+    onRunCustom ? { id: "run-custom", label: "Run with Custom Input", icon: <TerminalSquare size={14} />, shortcut: "Ctrl+Shift+Enter", disabled: !currentFile, hint: "Open a problem first", action: () => { onClose(); onRunCustom(); } } : null,
+    onRenameProblem ? { id: "rename-problem", label: "Rename Problem", icon: <Pencil size={14} />, shortcut: "F2", disabled: !currentFile, hint: "Open a problem first", action: () => { onClose(); onRenameProblem(); } } : null,
+    onToggleStatement ? { id: "toggle-statement", label: "Toggle Problem Statement", icon: <FileText size={14} />, disabled: !currentFile, hint: "Open a problem first", action: () => { onClose(); onToggleStatement(); } } : null,
+    onExportCollection ? { id: "export-collection", label: currentSolution ? `Export Collection (${currentSolution})` : "Export Collection", icon: <Download size={14} />, disabled: !currentSolution, hint: "Select a collection first", action: () => { onClose(); onExportCollection(); } } : null,
+    onImportCollection ? { id: "import-collection", label: "Import Collection", icon: <Upload size={14} />, action: () => { onClose(); onImportCollection(); } } : null,
+    onShowShortcuts ? { id: "show-shortcuts", label: "Show Keyboard Shortcuts", icon: <Keyboard size={14} />, shortcut: "?", action: () => { onClose(); onShowShortcuts(); } } : null,
+  ];
+  commands.splice(1, 0, ...optional.filter((command): command is Command => command !== null));
 
   const fileCommands: Command[] = solutions.flatMap((sol) =>
     sol.files.map((f) => ({

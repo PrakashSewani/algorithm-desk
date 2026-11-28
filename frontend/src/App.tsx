@@ -7,24 +7,79 @@ import { TestCasePanel } from "./components/TestCasePanel";
 import { Header } from "./components/Header";
 import { StatusBar } from "./components/StatusBar";
 import { CommandPalette } from "./components/CommandPalette";
-import { ConfirmDeleteModal, NewSolutionModal, NewProblemModal } from "./components/Modals";
+import { ConfirmDeleteModal, NewSolutionModal, NewProblemModal, RenameModal } from "./components/Modals";
 import type { NewProblemValues } from "./components/Modals";
 import { SettingsModal } from "./components/SettingsModal";
+import { ShortcutsModal } from "./components/ShortcutsModal";
+import { ProblemStatement } from "./components/ProblemStatement";
+import { ProblemMetaBar } from "./components/ProblemMetaBar";
+import type { ProblemMeta } from "./components/ProblemMetaBar";
+import { SnapshotsMenu } from "./components/SnapshotsMenu";
+import { PracticeTimer } from "./components/PracticeTimer";
+import { downloadCollection, pickCollectionFile } from "./collectionFiles";
+import { readPref, readTimerElapsed, writePref, writeTimerElapsed } from "./prefs";
 import {
   Box,
   Button,
   Flex,
   HStack,
+  IconButton,
   Text,
   Kbd,
 } from "@chakra-ui/react";
-import { Braces, FolderOpen, Play, Plus } from "lucide-react";
+import { BookOpenText, FolderOpen, FolderPlus, Plus, SlidersHorizontal, X } from "lucide-react";
 import * as api from "./api";
-import type { TestCase, ExecutionResult, LintError, SolutionFolder, LanguageId, ExecutionMode, RuntimeCapabilities, FileEntry } from "./api";
+import type {
+  TestCase,
+  LintError,
+  SolutionFolder,
+  LanguageId,
+  ExecutionMode,
+  RuntimeCapabilities,
+  FileEntry,
+  Difficulty,
+  ProblemStatus,
+  Snapshot,
+  CollectionExport,
+} from "./api";
 import { sourceFileName, starterTemplate } from "./languages";
+import {
+  caseKey,
+  caseStatuses,
+  formatDuration,
+  isRunnableCase,
+  staleReason as computeStaleReason,
+  summarizeCases,
+} from "./hooks/runResults";
+import type { CaseDetail, CaseResultMap, RunKind, RunOutput, RunRecord } from "./hooks/runResults";
+import { useWorkspaceShortcuts } from "./hooks/useWorkspaceShortcuts";
 
 const ERRORS_STORAGE_PREFIX = "compiler-diagnostics:";
-type DocumentPayload = Pick<FileEntry, "schemaVersion" | "languageId" | "runtimeId" | "sourceFileName" | "executionMode" | "scratchStdin" | "code" | "testCases">;
+type DocumentPayload = Pick<
+  FileEntry,
+  | "schemaVersion"
+  | "languageId"
+  | "runtimeId"
+  | "sourceFileName"
+  | "executionMode"
+  | "scratchStdin"
+  | "code"
+  | "testCases"
+  | "statement"
+  | "difficulty"
+  | "tags"
+  | "status"
+  | "snapshots"
+  | "timeLimitMs"
+>;
+/** Problem metadata that C's components (statement, meta bar, snapshots) edit. */
+export type ProblemMetaPatch = Partial<Pick<DocumentPayload, "statement" | "difficulty" | "tags" | "status" | "snapshots" | "timeLimitMs">>;
+
+const STATUS_BADGE: Record<ProblemStatus, { label: string; color: string } | null> = {
+  unsolved: null,
+  attempted: { label: "Attempted", color: "accent.yellow" },
+  solved: { label: "Solved", color: "accent.green" },
+};
 
 function loadPersistedErrors(fileKey: string): LintError[] {
   try {
@@ -41,24 +96,68 @@ function persistErrors(fileKey: string, errors: LintError[]) {
 }
 
 function clearPersistedErrors(fileKey: string) {
-  localStorage.removeItem(ERRORS_STORAGE_PREFIX + fileKey);
+  try {
+    localStorage.removeItem(ERRORS_STORAGE_PREFIX + fileKey);
+  } catch {}
 }
 
 function clearPersistedErrorsForSolution(solution: string) {
-  const prefix = ERRORS_STORAGE_PREFIX + solution + "/";
-  const keysToRemove: string[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (key && key.startsWith(prefix)) keysToRemove.push(key);
-  }
-  keysToRemove.forEach((k) => localStorage.removeItem(k));
+  try {
+    const prefix = ERRORS_STORAGE_PREFIX + solution + "/";
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(prefix)) keysToRemove.push(key);
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {}
 }
+
+function moveStorageKeys(fromPrefix: string, toPrefix: string, exact = false) {
+  try {
+    const moves: [string, string][] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (exact ? key === fromPrefix : key.startsWith(fromPrefix)) {
+        moves.push([key, toPrefix + key.slice(fromPrefix.length)]);
+      }
+    }
+    for (const [from, to] of moves) {
+      const value = localStorage.getItem(from);
+      if (value !== null) localStorage.setItem(to, value);
+      localStorage.removeItem(from);
+    }
+  } catch {}
+}
+
+/** Moves the practice timer's stored elapsed time when a problem key changes. */
+function moveTimer(fromKey: string, toKey: string) {
+  try {
+    const elapsed = readTimerElapsed(fromKey);
+    if (elapsed > 0) writeTimerElapsed(toKey, elapsed);
+  } catch {}
+}
+
+function newSnapshotId(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  } catch {}
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const SHOW_META_PREF = "algorithm-desk:show-problem-details";
+const LAST_FILE_PREF = "algorithm-desk:last-open-problem";
+const DIFFICULTY_COLOR: Record<Difficulty, string> = {
+  easy: "accent.green",
+  medium: "accent.yellow",
+  hard: "accent.red",
+};
 
 export default function App() {
   const [solutions, setSolutions] = useState<SolutionFolder[]>([]);
   const [currentSolution, setCurrentSolution] = useState<string | null>(null);
   const [currentFile, setCurrentFile] = useState<string | null>(null);
-  const [queuedFile, setQueuedFile] = useState<string | null>(null);
   const [code, setCode] = useState<string>("");
   const [testCases, setTestCases] = useState<TestCase[]>([]);
   const [languageId, setLanguageId] = useState<LanguageId>("csharp");
@@ -66,13 +165,26 @@ export default function App() {
   const [sourceName, setSourceName] = useState("Main.cs");
   const [executionMode, setExecutionMode] = useState<ExecutionMode>("stdin");
   const [scratchStdin, setScratchStdin] = useState("");
+  const [statement, setStatement] = useState("");
+  const [difficulty, setDifficulty] = useState<Difficulty | null>(null);
+  const [tags, setTags] = useState<string[]>([]);
+  const [status, setStatus] = useState<ProblemStatus>("unsolved");
+  const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
+  const [timeLimitMs, setTimeLimitMs] = useState<number | null>(null);
   const [capabilities, setCapabilities] = useState<RuntimeCapabilities>(api.LEGACY_CAPABILITIES);
   const [capabilitiesLoading, setCapabilitiesLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [saveError, setSaveError] = useState("");
   const [isNarrow, setIsNarrow] = useState(false);
-  const [output, setOutput] = useState<ExecutionResult | null>(null);
+  const [output, setOutput] = useState<RunOutput | null>(null);
+  const [lastRun, setLastRun] = useState<RunRecord | null>(null);
+  const [caseResults, setCaseResults] = useState<CaseResultMap>({});
+  const [codeVersion, setCodeVersion] = useState(0);
   const [isRunning, setIsRunning] = useState(false);
+  const [runningKind, setRunningKind] = useState<RunKind | null>(null);
+  const [runningCaseIndex, setRunningCaseIndex] = useState<number | null>(null);
+  const [selectedCaseIndex, setSelectedCaseIndex] = useState(0);
+  const [savedRunCase, setSavedRunCase] = useState<{ runId: number; caseNumber: number } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const [openingFileKey, setOpeningFileKey] = useState<string | null>(null);
@@ -87,6 +199,16 @@ export default function App() {
   const [newFileTargetSolution, setNewFileTargetSolution] = useState<string | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [showStatement, setShowStatement] = useState(false);
+  const [showMeta, setShowMeta] = useState<boolean>(() => readPref(SHOW_META_PREF, false));
+  const [autoExpandCollection, setAutoExpandCollection] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<
+    | { kind: "collection"; name: string }
+    | { kind: "problem"; solution: string; name: string }
+    | null
+  >(null);
+  const [actionError, setActionError] = useState("");
   const [pendingDelete, setPendingDelete] = useState<
     | { kind: "collection"; name: string }
     | { kind: "problem"; solution: string; name: string }
@@ -107,6 +229,16 @@ export default function App() {
   const diagnosticNavigator = useRef<((line: number, column?: number) => void) | null>(null);
 
   const currentFileKey = currentSolution && currentFile ? `${currentSolution}/${currentFile}` : null;
+  const currentFileKeyRef = useRef(currentFileKey);
+  currentFileKeyRef.current = currentFileKey;
+  // Latest code/version, updated synchronously on edit so a run fired right after typing
+  // (before React re-renders) never executes stale code.
+  const codeRef = useRef(code);
+  codeRef.current = code;
+  const codeVersionRef = useRef(codeVersion);
+  codeVersionRef.current = codeVersion;
+  const statusRef = useRef(status);
+  statusRef.current = status;
   const hasDocument = Boolean(currentFileKey);
   const hasCollections = solutions.length > 0;
   const language = capabilities.languages.find((item) => item.id === languageId) || api.LEGACY_CAPABILITIES.languages[0];
@@ -126,8 +258,38 @@ export default function App() {
     scratchStdin,
     code: nextCode,
     testCases: nextTestCases,
+    statement,
+    difficulty,
+    tags,
+    status,
+    snapshots,
+    timeLimitMs,
     ...overrides,
-  }), [code, executionMode, languageId, runtimeId, scratchStdin, sourceName, testCases]);
+  }), [code, difficulty, executionMode, languageId, runtimeId, scratchStdin, snapshots, sourceName, statement, status, tags, testCases, timeLimitMs]);
+
+  /** Latest full document, for saves that happen after an await (e.g. status after a run). */
+  const latestDocument = useRef<DocumentPayload>(documentPayload());
+  latestDocument.current = documentPayload();
+
+  // ---- Derived run/test state ----
+  const statuses = useMemo(() => caseStatuses(testCases, caseResults, codeVersion), [caseResults, codeVersion, testCases]);
+  const caseDetails = useMemo(() => testCases.map((testCase) => caseResults[caseKey(testCase)]?.detail), [caseResults, testCases]);
+  const caseSummary = useMemo(() => summarizeCases(testCases, statuses), [statuses, testCases]);
+  const runnableCaseCount = useMemo(() => testCases.filter(isRunnableCase).length, [testCases]);
+  const staleReason = useMemo(
+    () => computeStaleReason(lastRun, codeVersion, scratchStdin, testCases),
+    [codeVersion, lastRun, scratchStdin, testCases]
+  );
+  const canSaveRunAsCase = Boolean(
+    lastRun?.kind === "custom"
+      && output
+      && !isRunning
+      && !staleReason
+      && output.exitCode === 0
+      && !output.compileErrors
+      && !output.timedOut
+      && savedRunCase?.runId !== lastRun.id
+  );
 
   const refreshSolutions = useCallback(async () => {
     try {
@@ -140,7 +302,7 @@ export default function App() {
   }, []);
 
   const saveDocument = useCallback(
-    (solution: string, file: string, document: ReturnType<typeof documentPayload>) => {
+    (solution: string, file: string, document: DocumentPayload) => {
       pendingSaveCount.current += 1;
       setIsSaving(true);
 
@@ -188,10 +350,37 @@ export default function App() {
     setIsDirty(false);
   }, [saveDocument]);
 
-  const invalidateResults = useCallback(() => {
+  /** Clears every run result (used when switching or closing a problem). */
+  const resetRunState = useCallback(() => {
     setOutput(null);
+    setLastRun(null);
+    setCaseResults({});
+    setSavedRunCase(null);
+    setSelectedCaseIndex(0);
     setExecutionErrors([]);
   }, []);
+
+  /** Resets the editor document to the empty "no problem open" state. */
+  const resetDocumentState = useCallback(() => {
+    setIsDirty(false);
+    editRevision.current += 1;
+    setCode("");
+    setTestCases([]);
+    resetRunState();
+    setLintErrors([]);
+    setLanguageId("csharp");
+    setRuntimeId("dotnet-8");
+    setSourceName("Main.cs");
+    setExecutionMode("stdin");
+    setScratchStdin("");
+    setStatement("");
+    setDifficulty(null);
+    setTags([]);
+    setStatus("unsolved");
+    setSnapshots([]);
+    setTimeLimitMs(null);
+    setShowStatement(false);
+  }, [resetRunState]);
 
   useEffect(() => {
     refreshSolutions();
@@ -225,7 +414,7 @@ export default function App() {
       lintRequestId.current += 1;
       setCurrentSolution(solution);
       setCurrentFile(file);
-      setQueuedFile(fileKey);
+      writePref(LAST_FILE_PREF, { solution, file });
       setCode(entry.code);
       setTestCases(entry.testCases || []);
       setLanguageId(entry.languageId);
@@ -233,10 +422,17 @@ export default function App() {
       setSourceName(entry.sourceFileName);
       setExecutionMode(entry.executionMode);
       setScratchStdin(entry.scratchStdin);
+      setStatement(entry.statement ?? "");
+      setDifficulty(entry.difficulty ?? null);
+      setTags(entry.tags ?? []);
+      setStatus(entry.status ?? "unsolved");
+      setSnapshots(entry.snapshots ?? []);
+      setTimeLimitMs(entry.timeLimitMs ?? null);
+      setShowStatement(!isNarrow && (entry.statement ?? "").trim() !== "");
       setSaveError("");
       setIsDirty(false);
       editRevision.current += 1;
-      setOutput(null);
+      resetRunState();
       setExecutionErrors(loadPersistedErrors(fileKey));
       setLintErrors(loadPersistedErrors(fileKey));
       if (isNarrow) {
@@ -250,12 +446,25 @@ export default function App() {
     } finally {
       if (requestId === openRequestId.current) setOpeningFileKey(null);
     }
-  }, [flushPendingSave, isNarrow]);
+  }, [flushPendingSave, isNarrow, resetRunState]);
+
+  // Reopen the problem that was open when the page was last closed (once, after the library loads).
+  const restoredLastFile = useRef(false);
+  useEffect(() => {
+    if (restoredLastFile.current || solutions.length === 0) return;
+    restoredLastFile.current = true;
+    if (currentFile) return;
+    const last = readPref<{ solution?: string; file?: string } | null>(LAST_FILE_PREF, null);
+    if (!last?.solution || !last.file) return;
+    const exists = solutions.some((s) => s.name === last.solution && s.files.some((f) => f.name === last.file));
+    if (exists) void openFile(last.solution, last.file);
+  }, [currentFile, openFile, solutions]);
 
   const createNewSolution = useCallback(async (name: string) => {
     if (!name?.trim()) return;
     await api.createSolution(name);
     await refreshSolutions();
+    setAutoExpandCollection(name);
     setNewSolutionModalOpen(false);
   }, [refreshSolutions]);
 
@@ -264,8 +473,10 @@ export default function App() {
     const targetSolution = newFileTargetSolution || currentSolution;
     if (!targetSolution) return;
 
-    const cleanName = values.name.trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    // values.name is already a server identifier (toIdentifier in the modal).
+    const cleanName = values.name.trim();
     if (!cleanName) return;
+    const displayName = values.displayName?.trim() || cleanName;
     const capability = capabilities.languages.find((item) => item.id === values.languageId);
     const fileName = sourceFileName(cleanName, values.languageId, capability);
     const template = values.useStarter ? starterTemplate(values.languageId, values.executionMode, fileName) : "";
@@ -279,8 +490,16 @@ export default function App() {
       scratchStdin: "",
       code: template,
       testCases: [],
+      statement: `# ${displayName}
+`,
+      difficulty: values.difficulty ?? null,
+      tags: values.tags ?? [],
+      status: "unsolved",
+      snapshots: [],
+      timeLimitMs: null,
     });
     await refreshSolutions();
+    setAutoExpandCollection(targetSolution);
     await openFile(targetSolution, cleanName);
     setNewFileModalOpen(false);
     setNewFileTargetSolution(null);
@@ -289,7 +508,11 @@ export default function App() {
   const handleCodeChange = useCallback(
     (newCode: string) => {
       setCode(newCode);
-      invalidateResults();
+      codeRef.current = newCode;
+      // Keep the last results visible; they are marked stale via codeVersion.
+      codeVersionRef.current += 1;
+      setCodeVersion(codeVersionRef.current);
+      setExecutionErrors([]);
       setLintErrors([]);
       if (currentFileKey) clearPersistedErrors(currentFileKey);
 
@@ -314,93 +537,189 @@ export default function App() {
         }
       }, 2000);
     },
-    [currentSolution, currentFile, currentFileKey, testCases, scheduleSave, documentPayload, languageId, runtimeId, invalidateResults]
+    [currentSolution, currentFile, currentFileKey, testCases, scheduleSave, documentPayload, languageId, runtimeId]
   );
 
   const handleTestCasesChange = useCallback(
     (newTestCases: TestCase[]) => {
       setTestCases(newTestCases);
-      invalidateResults();
       if (currentSolution && currentFile) {
         scheduleSave(currentSolution, currentFile, documentPayload(code, newTestCases), 700);
       }
     },
-    [currentSolution, currentFile, code, scheduleSave, documentPayload, invalidateResults]
+    [currentSolution, currentFile, code, scheduleSave, documentPayload]
   );
 
-  const handleRun = useCallback(async (forcedMode?: ExecutionMode) => {
-    if (!queuedFile || runningRef.current) return;
+  /**
+   * Updates problem metadata (statement, difficulty, tags, status, snapshots, time limit)
+   * and saves it through the normal autosave path.
+   */
+  const handleProblemMetaChange = useCallback((patch: ProblemMetaPatch) => {
+    if ("statement" in patch) setStatement(patch.statement ?? "");
+    if ("difficulty" in patch) setDifficulty(patch.difficulty ?? null);
+    if ("tags" in patch) setTags(patch.tags ?? []);
+    if ("status" in patch) setStatus(patch.status ?? "unsolved");
+    if ("snapshots" in patch) setSnapshots(patch.snapshots ?? []);
+    if ("timeLimitMs" in patch) setTimeLimitMs(patch.timeLimitMs ?? null);
+    if (currentSolution && currentFile) {
+      scheduleSave(currentSolution, currentFile, documentPayload(code, testCases, patch), 700);
+    }
+  }, [code, currentFile, currentSolution, documentPayload, scheduleSave, testCases]);
+
+  /**
+   * Runs the current problem.
+   * - kind "tests" without `singleCaseIndex`: every non-empty case.
+   * - kind "tests" with `singleCaseIndex`: just that case; its result is merged into the per-case status.
+   * - kind "custom": once with the custom stdin.
+   */
+  const executeRun = useCallback(async (kind: RunKind, singleCaseIndex?: number) => {
+    if (!currentSolution || !currentFile || runningRef.current) return;
+    const solution = currentSolution;
+    const file = currentFile;
+    const fileKey = `${solution}/${file}`;
+
+    const caseIndices = kind === "tests"
+      ? singleCaseIndex !== undefined
+        ? (testCases[singleCaseIndex] ? [singleCaseIndex] : [])
+        : testCases.flatMap((testCase, index) => (isRunnableCase(testCase) ? [index] : []))
+      : [];
+    if (kind === "tests" && caseIndices.length === 0) return;
+    const casesToRun = caseIndices.map((index) => testCases[index]);
+    const isFullTestRun = kind === "tests" && singleCaseIndex === undefined;
+
     runningRef.current = true;
     const requestId = ++runRequestId.current;
+    const runCodeVersion = codeVersionRef.current;
+    const runCode = codeRef.current;
+    const runStdin = scratchStdin;
+    const mode: ExecutionMode = kind === "tests" ? "tests" : "stdin";
+    const record: RunRecord = {
+      id: requestId,
+      kind,
+      caseIndices,
+      caseKeys: casesToRun.map(caseKey),
+      stdin: runStdin,
+      codeVersion: runCodeVersion,
+    };
+
     setIsRunning(true);
+    setRunningKind(kind);
+    setRunningCaseIndex(singleCaseIndex ?? null);
     setShowOutput(true);
-    setOutput(null);
     setExecutionErrors([]);
+    // Persist the last-used mode for backward compatibility with older clients.
+    setExecutionMode(mode);
 
     try {
-      const separator = queuedFile.indexOf("/");
-      const solution = queuedFile.slice(0, separator);
-      const file = queuedFile.slice(separator + 1);
-      const isCurrentFile = queuedFile === currentFileKey;
-      const entry = isCurrentFile
-        ? documentPayload(code, testCases, forcedMode ? { executionMode: forcedMode } : {})
-        : await api.getFile(solution, file);
+      const entry = documentPayload(runCode, testCases, { executionMode: mode });
+      const revision = editRevision.current;
+      clearTimeout(saveTimer.current);
+      pendingSave.current = null;
+      await saveDocument(solution, file, entry);
+      if (revision === editRevision.current) setIsDirty(false);
 
-      if (isCurrentFile) {
-        clearTimeout(saveTimer.current);
-        pendingSave.current = null;
-        await saveDocument(solution, file, entry);
-        setIsDirty(false);
-      }
-
-      const result = await api.executeCode({
+      const result: RunOutput = await api.executeCode({
         languageId: entry.languageId,
         runtimeId: entry.runtimeId,
-        executionMode: entry.executionMode,
+        executionMode: mode,
         code: entry.code,
-        testCases: entry.executionMode === "tests" ? entry.testCases : undefined,
-        stdin: entry.executionMode === "stdin" ? entry.scratchStdin || undefined : undefined,
+        testCases: kind === "tests" ? casesToRun : undefined,
+        stdin: kind === "custom" ? runStdin || undefined : undefined,
+        timeLimitMs: timeLimitMs ?? undefined,
       });
-      if (requestId !== runRequestId.current) return;
+      if (requestId !== runRequestId.current || currentFileKeyRef.current !== fileKey) return;
+
       setOutput(result);
+      setLastRun(record);
       const compileErrors = result.compileErrorsList || [];
       setExecutionErrors(compileErrors);
-      persistErrors(queuedFile, compileErrors);
-    } catch (e: any) {
-      if (requestId !== runRequestId.current) return;
+      persistErrors(fileKey, compileErrors);
+
+      // Merge per-case results (keyed by case content).
+      let mergedResults = caseResults;
+      if (kind === "tests" && result.testResults) {
+        mergedResults = { ...caseResults };
+        (result.testResults.details as CaseDetail[]).forEach((detail, i) => {
+          const testCase = casesToRun[i];
+          if (testCase) mergedResults[caseKey(testCase)] = { detail, codeVersion: runCodeVersion };
+        });
+        setCaseResults(mergedResults);
+      }
+
+      // Problem status.
+      const previous = statusRef.current;
+      let nextStatus: ProblemStatus = previous;
+      if (kind === "custom") {
+        if (previous === "unsolved") nextStatus = "attempted";
+      } else {
+        const passedAll = Boolean(
+          result.testResults
+            && result.testResults.total > 0
+            && result.testResults.passed === result.testResults.total
+            && !result.compileErrors
+        );
+        if (isFullTestRun) {
+          nextStatus = passedAll ? "solved" : "attempted";
+        } else if (!passedAll) {
+          nextStatus = "attempted";
+        } else {
+          const everyCasePasses = testCases.every((testCase) => {
+            if (!isRunnableCase(testCase)) return true;
+            const stored = mergedResults[caseKey(testCase)];
+            return stored?.codeVersion === runCodeVersion && stored.detail.passed;
+          });
+          nextStatus = everyCasePasses ? "solved" : previous === "solved" ? "solved" : "attempted";
+        }
+      }
+      if (nextStatus !== previous) {
+        setStatus(nextStatus);
+        scheduleSave(solution, file, { ...latestDocument.current, status: nextStatus }, 300);
+      }
+    } catch (e: unknown) {
+      if (requestId !== runRequestId.current || currentFileKeyRef.current !== fileKey) return;
       setOutput({
         stdout: "",
-        stderr: e.message,
+        stderr: e instanceof Error ? e.message : "Run failed.",
         exitCode: 1,
         compileErrors: "",
         compileErrorsList: [],
         timedOut: false,
+        durationMs: 0,
       });
+      setLastRun(record);
       setExecutionErrors([]);
-      clearPersistedErrors(queuedFile);
+      clearPersistedErrors(fileKey);
     } finally {
       if (requestId === runRequestId.current) {
         runningRef.current = false;
         setIsRunning(false);
+        setRunningKind(null);
+        setRunningCaseIndex(null);
       }
     }
-  }, [queuedFile, currentFileKey, saveDocument, documentPayload, code, testCases]);
+  }, [caseResults, code, codeVersion, currentFile, currentSolution, documentPayload, saveDocument, scheduleSave, scratchStdin, testCases, timeLimitMs]);
 
-  const handleExecutionModeChange = useCallback((mode: ExecutionMode) => {
-    setExecutionMode(mode);
-    invalidateResults();
-    if (currentSolution && currentFile) {
-      scheduleSave(currentSolution, currentFile, documentPayload(code, testCases, { executionMode: mode }), 300);
-    }
-  }, [code, currentFile, currentSolution, documentPayload, invalidateResults, scheduleSave, testCases]);
+  /** Primary Run (Ctrl+Enter): all test cases if any non-empty case exists, otherwise custom input. */
+  const handleRun = useCallback(() => {
+    void executeRun(runnableCaseCount > 0 ? "tests" : "custom");
+  }, [executeRun, runnableCaseCount]);
+
+  /** Secondary run (Ctrl+Shift+Enter): once with custom stdin. */
+  const handleRunCustom = useCallback(() => {
+    void executeRun("custom");
+  }, [executeRun]);
+
+  const handleRunCase = useCallback((index: number) => {
+    setSelectedCaseIndex(index);
+    void executeRun("tests", index);
+  }, [executeRun]);
 
   const handleStdinChange = useCallback((value: string) => {
     setScratchStdin(value);
-    invalidateResults();
     if (currentSolution && currentFile) {
       scheduleSave(currentSolution, currentFile, documentPayload(code, testCases, { scratchStdin: value }), 700);
     }
-  }, [code, currentFile, currentSolution, documentPayload, invalidateResults, scheduleSave, testCases]);
+  }, [code, currentFile, currentSolution, documentPayload, scheduleSave, testCases]);
 
   const handleSave = useCallback(async () => {
     if (currentSolution && currentFile) {
@@ -413,6 +732,151 @@ export default function App() {
     }
   }, [currentSolution, currentFile, refreshSolutions, saveDocument, documentPayload]);
 
+  const handleSelectCase = useCallback((index: number) => {
+    setSelectedCaseIndex(index);
+    setShowTestCases(true);
+    if (isNarrow) {
+      setShowSidebar(false);
+      setShowStatement(false);
+    }
+  }, [isNarrow]);
+
+  /** Adds the last successful custom run (stdin → stdout) as a new test case. */
+  const handleSaveRunAsCase = useCallback(() => {
+    if (!lastRun || lastRun.kind !== "custom" || !output) return;
+    const newCase: TestCase = { input: lastRun.stdin, expectedOutput: output.stdout };
+    const next = [...testCases, newCase];
+    handleTestCasesChange(next);
+    setSelectedCaseIndex(next.length - 1);
+    setSavedRunCase({ runId: lastRun.id, caseNumber: next.length });
+    // The output matches by construction, so record it as a passing result for the current code.
+    const detail: CaseDetail = {
+      input: newCase.input,
+      expected: newCase.expectedOutput,
+      actual: output.stdout,
+      passed: true,
+      durationMs: output.durationMs ?? undefined,
+      timedOut: false,
+      exitCode: 0,
+      stderr: output.stderr,
+    };
+    setCaseResults((previous) => ({ ...previous, [caseKey(newCase)]: { detail, codeVersion: lastRun.codeVersion } }));
+    if (!isNarrow) setShowTestCases(true);
+  }, [handleTestCasesChange, isNarrow, lastRun, output, testCases]);
+
+  // ---- Problem statement, details and snapshots ----
+  const handleStatementChange = useCallback((value: string) => {
+    handleProblemMetaChange({ statement: value });
+  }, [handleProblemMetaChange]);
+
+  const handleMetaBarChange = useCallback((next: ProblemMeta) => {
+    handleProblemMetaChange({ difficulty: next.difficulty, tags: next.tags, timeLimitMs: next.timeLimitMs });
+  }, [handleProblemMetaChange]);
+
+  /** Appends cases parsed from the statement, skipping exact duplicates, and opens the cases panel. */
+  const handleExtractCases = useCallback((cases: TestCase[]) => {
+    const existing = new Set(testCases.map(caseKey));
+    const additions: TestCase[] = [];
+    for (const testCase of cases) {
+      const key = caseKey(testCase);
+      if (existing.has(key)) continue;
+      existing.add(key);
+      additions.push(testCase);
+    }
+    if (additions.length > 0) {
+      const next = [...testCases, ...additions];
+      handleTestCasesChange(next);
+      setSelectedCaseIndex(testCases.length);
+    }
+    setShowTestCases(true);
+    if (isNarrow) {
+      setShowSidebar(false);
+      setShowStatement(false);
+    }
+  }, [handleTestCasesChange, isNarrow, testCases]);
+
+  const handleCreateSnapshot = useCallback((label: string) => {
+    const snapshot: Snapshot = {
+      id: newSnapshotId(),
+      label: label.trim() || `Snapshot ${snapshots.length + 1}`,
+      code,
+      createdAt: new Date().toISOString(),
+    };
+    handleProblemMetaChange({ snapshots: [snapshot, ...snapshots].slice(0, 20) });
+  }, [code, handleProblemMetaChange, snapshots]);
+
+  const handleRestoreSnapshot = useCallback((snapshot: Snapshot) => {
+    handleCodeChange(snapshot.code);
+  }, [handleCodeChange]);
+
+  const handleDeleteSnapshot = useCallback((id: string) => {
+    handleProblemMetaChange({ snapshots: snapshots.filter((snapshot) => snapshot.id !== id) });
+  }, [handleProblemMetaChange, snapshots]);
+
+  const handleResetTemplate = useCallback(() => {
+    handleCodeChange(starterTemplate(languageId, executionMode, sourceName));
+  }, [executionMode, handleCodeChange, languageId, sourceName]);
+
+  // ---- Rename / export / import ----
+  const handleRename = useCallback(async (newName: string) => {
+    const target = renameTarget;
+    if (!target) return;
+    if (newName === target.name) {
+      setRenameTarget(null);
+      return;
+    }
+    await flushPendingSave();
+    if (target.kind === "collection") {
+      await api.renameSolution(target.name, newName);
+      moveStorageKeys(`${ERRORS_STORAGE_PREFIX}${target.name}/`, `${ERRORS_STORAGE_PREFIX}${newName}/`);
+      const files = solutions.find((solution) => solution.name === target.name)?.files ?? [];
+      files.forEach((file) => moveTimer(`${target.name}/${file.name}`, `${newName}/${file.name}`));
+      if (currentSolution === target.name) setCurrentSolution(newName);
+      if (newFileTargetSolution === target.name) setNewFileTargetSolution(newName);
+      setAutoExpandCollection(newName);
+    } else {
+      await api.renameFile(target.solution, target.name, newName);
+      const fromKey = `${target.solution}/${target.name}`;
+      const toKey = `${target.solution}/${newName}`;
+      moveStorageKeys(ERRORS_STORAGE_PREFIX + fromKey, ERRORS_STORAGE_PREFIX + toKey, true);
+      moveTimer(fromKey, toKey);
+      if (currentSolution === target.solution && currentFile === target.name) setCurrentFile(newName);
+    }
+    setRenameTarget(null);
+    await refreshSolutions();
+  }, [currentFile, currentSolution, flushPendingSave, newFileTargetSolution, refreshSolutions, renameTarget, solutions]);
+
+  const handleExportSolution = useCallback(async (name: string) => {
+    downloadCollection(await api.exportSolution(name));
+  }, []);
+
+  const handleImport = useCallback(async (data: CollectionExport) => {
+    const { name } = await api.importSolution(data);
+    await refreshSolutions();
+    setAutoExpandCollection(name);
+    setShowSidebar(true);
+  }, [refreshSolutions]);
+
+  const handlePaletteExport = useCallback(async () => {
+    if (!currentSolution) return;
+    try {
+      setActionError("");
+      await handleExportSolution(currentSolution);
+    } catch (error) {
+      setActionError(`Export failed: ${error instanceof Error ? error.message : "unknown error"}`);
+    }
+  }, [currentSolution, handleExportSolution]);
+
+  const handlePaletteImport = useCallback(async () => {
+    try {
+      setActionError("");
+      const data = await pickCollectionFile();
+      if (data) await handleImport(data);
+    } catch (error) {
+      setActionError(`Import failed: ${error instanceof Error ? error.message : "unknown error"}`);
+    }
+  }, [handleImport]);
+
   const handleDeleteSolution = useCallback(
     async (name: string) => {
       if (pendingSave.current?.solution === name) {
@@ -422,28 +886,13 @@ export default function App() {
       await api.deleteSolution(name);
       clearPersistedErrorsForSolution(name);
       if (currentSolution === name) {
-        setIsDirty(false);
-        editRevision.current += 1;
         setCurrentSolution(null);
         setCurrentFile(null);
-        setCode("");
-        setTestCases([]);
-        setOutput(null);
-        setExecutionErrors([]);
-        setLintErrors([]);
-        setQueuedFile(null);
-        setLanguageId("csharp");
-        setRuntimeId("dotnet-8");
-        setSourceName("Main.cs");
-        setExecutionMode("stdin");
-        setScratchStdin("");
-      }
-      if (queuedFile && queuedFile.startsWith(`${name}/`)) {
-        setQueuedFile(null);
+        resetDocumentState();
       }
       await refreshSolutions();
     },
-    [currentSolution, queuedFile, refreshSolutions]
+    [currentSolution, refreshSolutions, resetDocumentState]
   );
 
   const handleDeleteFile = useCallback(
@@ -455,26 +904,12 @@ export default function App() {
       await api.deleteFile(solution, file);
       clearPersistedErrors(`${solution}/${file}`);
       if (currentSolution === solution && currentFile === file) {
-        setIsDirty(false);
-        editRevision.current += 1;
         setCurrentFile(null);
-        setCode("");
-        setTestCases([]);
-        setOutput(null);
-        setExecutionErrors([]);
-        setLintErrors([]);
-        setLanguageId("csharp");
-        setRuntimeId("dotnet-8");
-        setSourceName("Main.cs");
-        setExecutionMode("stdin");
-        setScratchStdin("");
-      }
-      if (queuedFile === `${solution}/${file}`) {
-        setQueuedFile(null);
+        resetDocumentState();
       }
       await refreshSolutions();
     },
-    [currentSolution, currentFile, queuedFile, refreshSolutions]
+    [currentSolution, currentFile, refreshSolutions, resetDocumentState]
   );
 
   const confirmDelete = useCallback(async () => {
@@ -503,61 +938,79 @@ export default function App() {
   const toggleSidebar = useCallback(() => {
     setShowSidebar((visible) => {
       const next = !visible;
-      if (next && isNarrow) setShowTestCases(false);
+      if (next && isNarrow) {
+        setShowTestCases(false);
+        setShowStatement(false);
+      }
       return next;
     });
   }, [isNarrow]);
+
+  const toggleStatement = useCallback(() => {
+    setShowStatement((visible) => {
+      const next = !visible;
+      if (next && isNarrow) {
+        setShowSidebar(false);
+        setShowTestCases(false);
+      }
+      return next;
+    });
+  }, [isNarrow]);
+
+  const toggleMeta = useCallback(() => {
+    setShowMeta((visible) => {
+      writePref(SHOW_META_PREF, !visible);
+      return !visible;
+    });
+  }, []);
 
   const toggleTestCases = useCallback(() => {
     setShowTestCases((visible) => {
       const next = !visible;
-      if (next && isNarrow) setShowSidebar(false);
+      if (next && isNarrow) {
+        setShowSidebar(false);
+        setShowStatement(false);
+      }
       return next;
     });
   }, [isNarrow]);
 
+  useWorkspaceShortcuts({
+    modalOpen: commandPaletteOpen || newSolutionModalOpen || newFileModalOpen || settingsModalOpen || pendingDelete !== null || renameTarget !== null,
+    shortcutsOpen,
+    onTogglePalette: () => setCommandPaletteOpen((open) => !open),
+    onRun: handleRun,
+    onRunCustom: handleRunCustom,
+    onNewCollection: () => setNewSolutionModalOpen(true),
+    onToggleSidebar: toggleSidebar,
+    onToggleTests: toggleTestCases,
+    onSave: () => void handleSave(),
+    onToggleShortcuts: () => setShortcutsOpen((open) => !open),
+  });
+
+  const statusBadge = STATUS_BADGE[status];
+  const statementVisible = showStatement && hasDocument;
+  /** A statement that is empty or only the seeded "# Title" heading opens in edit mode. */
+  const statementIsPlaceholder = /^\s*(#[^\n]*)?\s*$/.test(statement);
+  const mainDefaultSize = Math.max(
+    30,
+    100 - (showSidebar ? 23 : 0) - (statementVisible ? 26 : 0) - (showTestCases && hasDocument ? 24 : 0)
+  );
+  const casesVisible = showTestCases && hasDocument;
+
+  // On medium widths, opening the statement and the cases together would squeeze the editor,
+  // so the library makes room. It only reacts to those panels opening, so the user can reopen it.
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
+    if (isNarrow || !statementVisible || !casesVisible) return;
+    if (window.innerWidth < 1680) setShowSidebar(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statementVisible, casesVisible]);
 
-      if (mod && e.key === "k") {
-        e.preventDefault();
-        setCommandPaletteOpen((o) => !o);
-        return;
-      }
-
-      const modalOpen = commandPaletteOpen || newSolutionModalOpen || newFileModalOpen || settingsModalOpen || pendingDelete !== null;
-      if (modalOpen) return;
-
-      const target = e.target as HTMLElement | null;
-      const isFormControl = target?.matches("input, textarea, select, [contenteditable='true']");
-      if (isFormControl && !(mod && e.key.toLowerCase() === "s")) return;
-
-      if (mod && e.key === "Enter") {
-        e.preventDefault();
-        handleRun();
-      }
-      if (mod && e.key === "n") {
-        e.preventDefault();
-        setNewSolutionModalOpen(true);
-      }
-      if (mod && e.key === "b") {
-        e.preventDefault();
-        toggleSidebar();
-      }
-      if (mod && e.shiftKey && e.key === "T") {
-        e.preventDefault();
-        toggleTestCases();
-      }
-      if (mod && e.key === "s") {
-        e.preventDefault();
-        handleSave();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [commandPaletteOpen, handleRun, handleSave, newFileModalOpen, newSolutionModalOpen, pendingDelete, settingsModalOpen, toggleSidebar, toggleTestCases]);
+  const renameKey = !renameTarget
+    ? "none"
+    : renameTarget.kind === "problem"
+      ? `problem:${renameTarget.solution}/${renameTarget.name}`
+      : `collection:${renameTarget.name}`;
 
   return (
     <Box h="100dvh" display="flex" flexDirection="column" bg="bg.app">
@@ -566,7 +1019,9 @@ export default function App() {
         currentSolution={currentSolution}
         currentFile={currentFile}
         isRunning={isRunning}
-        onRun={() => handleRun()}
+        runnableCaseCount={runnableCaseCount}
+        onRun={handleRun}
+        onRunCustom={handleRunCustom}
         onToggleTests={toggleTestCases}
         showTestCases={showTestCases}
         showSidebar={showSidebar}
@@ -574,15 +1029,17 @@ export default function App() {
         showOutput={showOutput}
         onToggleOutput={() => setShowOutput((visible) => !visible)}
         onOpenSettings={() => setSettingsModalOpen(true)}
-        testSummary={output?.testResults}
-        languageLabel={language.label}
-        runtimeLabel={runtime?.label || runtimeId}
       />
 
-      {(loadError || openFileError || saveError || capabilitiesLoading) && (
-        <Flex px={5} py={2} bg={loadError || openFileError || saveError ? "accent.red/10" : "bg.surface"} color={loadError || openFileError || saveError ? "accent.red" : "text.muted"} fontSize="xs" justify="space-between">
-          <Text>{loadError || openFileError || (saveError ? `Save failed: ${saveError}` : "Loading runtime capabilities...")}</Text>
+      {(loadError || openFileError || saveError || actionError || capabilitiesLoading) && (
+        <Flex px={5} py={2} gap={3} alignItems="center" bg={loadError || openFileError || saveError || actionError ? "accent.red/10" : "bg.surface"} color={loadError || openFileError || saveError || actionError ? "accent.red" : "text.muted"} fontSize="xs" justify="space-between" role={loadError || openFileError || saveError || actionError ? "alert" : "status"}>
+          <Text>{loadError || openFileError || (saveError ? `Save failed: ${saveError}` : actionError || "Loading runtime capabilities...")}</Text>
           {loadError && <Text as="button" fontWeight="700" onClick={refreshSolutions}>Retry</Text>}
+          {!loadError && !openFileError && !saveError && actionError && (
+            <IconButton aria-label="Dismiss message" title="Dismiss" size="2xs" variant="ghost" color="inherit" onClick={() => setActionError("")}>
+              <X size={12} />
+            </IconButton>
+          )}
         </Flex>
       )}
 
@@ -653,7 +1110,7 @@ export default function App() {
                 </Text>
                 {[
                   ["01", "Create a collection", "Organize problems by topic, course, or practice plan."],
-                  ["02", "Add a problem", "Choose a language, runtime, and execution mode."],
+                  ["02", "Add a problem", "Choose a language and runtime, then start from a starter template."],
                   ["03", "Solve and validate", "Run code, inspect diagnostics, and build test cases."],
                 ].map(([number, title, detail], index) => (
                   <Flex
@@ -681,7 +1138,7 @@ export default function App() {
       <Group orientation="horizontal" style={{ flex: 1, overflow: "hidden" }}>
         {showSidebar && (
           <>
-            <Panel defaultSize={isNarrow ? "100%" : "23%"} minSize="280px" {...(!isNarrow ? { maxSize: "420px" } : {})}>
+            <Panel id="sidebar" defaultSize={isNarrow ? "100%" : "23%"} minSize="280px" {...(!isNarrow ? { maxSize: "420px" } : {})}>
               <Box h="full">
                 <FileExplorer
                   solutions={solutions}
@@ -699,6 +1156,11 @@ export default function App() {
                     setDeleteError("");
                     setPendingDelete({ kind: "problem", solution, name });
                   }}
+                  onRenameSolution={(name) => setRenameTarget({ kind: "collection", name })}
+                  onRenameFile={(solution, name) => setRenameTarget({ kind: "problem", solution, name })}
+                  onExportSolution={handleExportSolution}
+                  onImport={handleImport}
+                  autoExpand={autoExpandCollection}
                 />
               </Box>
             </Panel>
@@ -709,84 +1171,184 @@ export default function App() {
           </>
         )}
 
-        {!(isNarrow && (showTestCases || showSidebar)) && <Panel defaultSize={showTestCases ? "53%" : "77%"} minSize="320px">
+        {statementVisible && (
+          <>
+            <Panel id="statement" defaultSize={isNarrow ? "100%" : "26%"} minSize="260px" {...(!isNarrow ? { maxSize: "50%" } : {})}>
+              <Flex direction="column" h="full">
+                {isNarrow && (
+                  <Flex alignItems="center" justifyContent="flex-end" px={2} h="36px" flexShrink={0} bg="bg.panel" borderBottom="1px solid" borderColor="border.subtle">
+                    <Button size="xs" variant="ghost" onClick={() => setShowStatement(false)}>
+                      <X size={13} /> Close statement
+                    </Button>
+                  </Flex>
+                )}
+                <Box flex={1} minH={0}>
+                <ProblemStatement
+                  key={currentFileKey ?? "none"}
+                  statement={statement}
+                  onChange={handleStatementChange}
+                  onExtractCases={handleExtractCases}
+                  defaultEditing={statementIsPlaceholder}
+                />
+                </Box>
+              </Flex>
+            </Panel>
+            {!isNarrow && <Separator className="resize-handle" style={{ width: 5 }} />}
+          </>
+        )}
+
+        {!(isNarrow && (showTestCases || showSidebar || statementVisible)) && <Panel id="main" defaultSize={`${mainDefaultSize}%`} minSize="320px">
           <Group orientation="vertical">
-            <Panel defaultSize={showOutput && hasDocument ? "70%" : "100%"} minSize="30%">
+            <Panel defaultSize={showOutput && hasDocument ? "65%" : "100%"} minSize="25%">
               <Flex direction="column" h="full">
                 {currentSolution && currentFile && (
                   <Flex
                     alignItems="center"
                     justifyContent="space-between"
-                    h="52px"
-                    minH="52px"
-                    px={5}
+                    gap={3}
+                    h="36px"
+                    overflow="hidden"
+                    minH="36px"
+                    px={4}
                     flexShrink={0}
                     bg="bg.panel"
                     borderBottom="1px solid"
                     borderColor="border.subtle"
                   >
-                     <HStack gap={3} minW={0}>
-                       <Box w={2} h={2} borderRadius="full" bg={isDirty ? "accent.yellow" : "accent.blue"} boxShadow="0 0 0 3px rgba(59, 130, 246, 0.12)" />
-                      <Text fontSize="sm" fontWeight="700" color="text.primary" truncate>
-                         {sourceName}
-                      </Text>
-                       <Text fontSize="xs" color="text.muted" display={{ base: "none", md: "block" }}>
-                          {currentFile} in {currentSolution}{isDirty ? " · Unsaved changes" : ""}
+                    <HStack gap={2.5} minW={0}>
+                      <Box
+                        w={1.5}
+                        h={1.5}
+                        borderRadius="full"
+                        flexShrink={0}
+                        bg={isDirty ? "accent.yellow" : "accent.blue"}
+                        title={isDirty ? "Unsaved changes" : "Saved"}
+                        aria-hidden="true"
+                      />
+                      <Text fontSize="xs" fontFamily="mono" fontWeight="600" color="text.secondary" truncate>
+                        {sourceName}
                       </Text>
                     </HStack>
-                     <HStack gap={3} flexShrink={0}>
-                       <Text fontSize="xs" fontFamily="mono" color="text.muted" display={{ base: "none", md: "block" }}>{language.label} / {runtime?.label || runtimeId}</Text>
-                       <select className="ide-select ide-select--compact" aria-label="Execution mode" value={executionMode} onChange={(event) => handleExecutionModeChange(event.target.value as ExecutionMode)}>
-                         <option value="stdin">Standard input</option>
-                         <option value="tests">Test cases</option>
-                       </select>
-                     </HStack>
+                    <HStack gap={1} flexShrink={0}>
+                      {statusBadge && (
+                        <Text mr={1.5} fontSize="2xs" fontWeight="700" textTransform="uppercase" letterSpacing="0.08em" color={statusBadge.color} flexShrink={0}>
+                          {statusBadge.label}
+                        </Text>
+                      )}
+                      <PracticeTimer problemKey={currentFileKey} />
+                      <Button
+                        size="xs"
+                        px={2}
+                        variant={statementVisible ? "subtle" : "ghost"}
+                        colorPalette={statementVisible ? "blue" : "gray"}
+                        onClick={toggleStatement}
+                        aria-pressed={statementVisible}
+                        aria-label={statementVisible ? "Hide problem statement" : "Show problem statement"}
+                        title={statementVisible ? "Hide problem statement" : "Show problem statement"}
+                      >
+                        <BookOpenText size={13} />
+                        <Text as="span" display={{ base: "none", xl: "inline" }}>Statement</Text>
+                      </Button>
+                      <Button
+                        size="xs"
+                        px={2}
+                        variant={showMeta ? "subtle" : "ghost"}
+                        colorPalette={showMeta ? "blue" : "gray"}
+                        onClick={toggleMeta}
+                        aria-pressed={showMeta}
+                        aria-label={showMeta ? "Hide problem details" : "Show problem details (difficulty, tags, time limit)"}
+                        title="Difficulty, tags and time limit"
+                      >
+                        <SlidersHorizontal size={13} />
+                        {difficulty ? (
+                          <Text as="span" color={DIFFICULTY_COLOR[difficulty]} fontWeight="700" textTransform="capitalize">{difficulty}</Text>
+                        ) : (
+                          <Text as="span" display={{ base: "none", xl: "inline" }}>Details</Text>
+                        )}
+                      </Button>
+                      <SnapshotsMenu
+                        snapshots={snapshots}
+                        onCreate={handleCreateSnapshot}
+                        onRestore={handleRestoreSnapshot}
+                        onDelete={handleDeleteSnapshot}
+                        onResetTemplate={handleResetTemplate}
+                        disabled={!hasDocument}
+                      />
+                    </HStack>
                   </Flex>
+                )}
+                {currentSolution && currentFile && showMeta && (
+                  <ProblemMetaBar
+                    value={{ difficulty, tags, timeLimitMs }}
+                    onChange={handleMetaBarChange}
+                    defaultTimeLimitMs={capabilities.limits?.defaultTimeLimitMs}
+                    maxTimeLimitMs={capabilities.limits?.maxTimeLimitMs}
+                  />
                 )}
                 <Box flex={1} overflow="hidden">
                   {currentSolution && currentFile ? (
                     <Editor
                       code={code}
                       onChange={handleCodeChange}
-                       onRun={() => handleRun()}
+                      onRun={handleRun}
+                      onRunCustom={handleRunCustom}
                       onSave={handleSave}
-                       errors={errors}
-                       language={language.monacoLanguage}
-                       onNavigateReady={(navigate) => { diagnosticNavigator.current = navigate; }}
+                      errors={errors}
+                      language={language.monacoLanguage}
+                      onNavigateReady={(navigate) => { diagnosticNavigator.current = navigate; }}
                     />
                   ) : (
-                     <Flex
-                       h="full"
-                       alignItems="center"
-                       justifyContent="center"
-                       px={6}
-                     >
-                       <Box w="full" maxW="2xl">
-                         <Text fontSize="xs" fontWeight="700" letterSpacing="0.12em" textTransform="uppercase" color="accent.blue" mb={3}>
-                           Ready when you are
-                         </Text>
-                         <Text fontSize={{ base: "2xl", md: "3xl" }} mb={3} fontWeight="750" letterSpacing="-0.04em" color="text.primary">
-                           Choose a problem and start coding
-                         </Text>
-                         <Text fontSize="sm" lineHeight="1.75" color="text.muted" maxW="lg">
-                           Select a problem from the library. Your editor, test cases, diagnostics, and results will open around it.
-                         </Text>
+                    <Flex
+                      h="full"
+                      alignItems="center"
+                      justifyContent="center"
+                      px={6}
+                    >
+                      <Box w="full" maxW="2xl">
+                        <Text fontSize="xs" fontWeight="700" letterSpacing="0.12em" textTransform="uppercase" color="accent.blue" mb={3}>
+                          Ready when you are
+                        </Text>
+                        <Text fontSize={{ base: "2xl", md: "3xl" }} mb={3} fontWeight="750" letterSpacing="-0.04em" color="text.primary">
+                          Choose a problem and start coding
+                        </Text>
+                        <Text fontSize="sm" lineHeight="1.75" color="text.muted" maxW="lg">
+                          Select a problem from the library. Your editor, test cases, diagnostics, and results will open around it.
+                        </Text>
 
-                         <HStack gap={3} mt={8} flexWrap="wrap">
-                           {!showSidebar && (
-                             <Button colorPalette="blue" onClick={() => setShowSidebar(true)}>
-                               <FolderOpen size={16} /> Open library
-                             </Button>
-                           )}
-                           <Button colorPalette="gray" variant="outline" h="40px" px={4} onClick={() => setNewSolutionModalOpen(true)}>
-                             <Plus size={16} /> New collection
-                           </Button>
-                           <HStack gap={2} ml={{ base: 0, md: 2 }}>
-                             <Kbd fontSize="xs">Ctrl+K</Kbd>
-                             <Text fontSize="xs" color="text.muted">command palette</Text>
-                           </HStack>
-                         </HStack>
-                       </Box>
+                        <HStack gap={3} mt={8} flexWrap="wrap">
+                          {!showSidebar && (
+                            <Button colorPalette="blue" onClick={() => setShowSidebar(true)}>
+                              <FolderOpen size={16} /> Open library
+                            </Button>
+                          )}
+                          {solutions[0] && (
+                            <Button
+                              colorPalette="blue"
+                              h="40px"
+                              px={4}
+                              onClick={() => {
+                                const target = solutions[0].name;
+                                setShowSidebar(true);
+                                setAutoExpandCollection(target);
+                                handleOpenNewFileModal(target);
+                              }}
+                            >
+                              <Plus size={16} /> New problem in {solutions[0].name}
+                            </Button>
+                          )}
+                          <Button colorPalette="gray" variant="outline" h="40px" px={4} onClick={() => setNewSolutionModalOpen(true)}>
+                            <FolderPlus size={16} /> New collection
+                          </Button>
+                          <HStack gap={2} ml={{ base: 0, md: 2 }}>
+                            <Kbd fontSize="xs">Ctrl+K</Kbd>
+                            <Text fontSize="xs" color="text.muted">command palette</Text>
+                          </HStack>
+                          <HStack gap={2}>
+                            <Kbd fontSize="xs">?</Kbd>
+                            <Text fontSize="xs" color="text.muted">shortcuts</Text>
+                          </HStack>
+                        </HStack>
+                      </Box>
                     </Flex>
                   )}
                 </Box>
@@ -796,17 +1358,22 @@ export default function App() {
             {showOutput && hasDocument && (
               <>
                 <Separator className="resize-handle" style={{ height: 5 }} />
-                <Panel defaultSize="30%" minSize="15%" maxSize="60%">
+                <Panel defaultSize="35%" minSize="15%" maxSize="70%">
                   <OutputPanel
                     output={output}
+                    run={lastRun}
                     isRunning={isRunning}
+                    runningKind={runningKind}
+                    staleReason={staleReason}
                     stdin={scratchStdin}
                     onStdinChange={handleStdinChange}
+                    onRunCustom={handleRunCustom}
                     errors={errors}
                     onCollapse={() => setShowOutput(false)}
-                    languageLabel={language.label}
-                    runtimeLabel={runtime?.label || runtimeId}
                     onNavigateDiagnostic={(line, column) => diagnosticNavigator.current?.(line, column)}
+                    onSelectCase={handleSelectCase}
+                    onSaveAsTestCase={canSaveRunAsCase ? handleSaveRunAsCase : undefined}
+                    savedCaseNumber={savedRunCase && savedRunCase.runId === lastRun?.id ? savedRunCase.caseNumber : null}
                   />
                 </Panel>
               </>
@@ -820,16 +1387,20 @@ export default function App() {
               className="resize-handle"
               style={{ width: 5 }}
             />}
-            <Panel defaultSize={isNarrow ? "100%" : "24%"} minSize="280px" {...(!isNarrow ? { maxSize: "440px" } : {})}>
+            <Panel id="cases" defaultSize={isNarrow ? "100%" : "24%"} minSize="280px" {...(!isNarrow ? { maxSize: "440px" } : {})}>
               <Box h="full">
-                 <TestCasePanel
-                   testCases={testCases}
-                   isRunning={isRunning}
+                <TestCasePanel
+                  testCases={testCases}
+                  isRunning={isRunning}
                   onChange={handleTestCasesChange}
-                  onRunAll={() => {
-                    handleExecutionModeChange("tests");
-                    void handleRun("tests");
-                  }}
+                  selectedIndex={selectedCaseIndex}
+                  onSelectIndex={setSelectedCaseIndex}
+                  statuses={statuses}
+                  details={caseDetails}
+                  summary={caseSummary}
+                  onRunCases={handleRun}
+                  onRunCase={handleRunCase}
+                  runningCaseIndex={runningCaseIndex}
                   onCollapse={() => setShowTestCases(false)}
                 />
               </Box>
@@ -849,6 +1420,9 @@ export default function App() {
           languageLabel={language.label}
           runtimeLabel={runtime?.label || runtimeId}
           saveError={saveError}
+          caseSummary={caseSummary.hasResults ? caseSummary : null}
+          lastRunDuration={formatDuration(output?.durationMs ?? undefined)}
+          lastRunStale={Boolean(staleReason)}
         />
       )}
 
@@ -878,16 +1452,33 @@ export default function App() {
         onOpenFile={openFile}
         onNewSolution={() => setNewSolutionModalOpen(true)}
         onNewFile={() => handleOpenNewFileModal()}
-        onRun={() => handleRun()}
+        onRun={handleRun}
         onToggleTests={toggleTestCases}
         onToggleSidebar={toggleSidebar}
         onSave={handleSave}
+        onRunCustom={hasDocument ? handleRunCustom : undefined}
+        onRenameProblem={currentSolution && currentFile ? () => setRenameTarget({ kind: "problem", solution: currentSolution, name: currentFile }) : undefined}
+        onExportCollection={currentSolution ? () => void handlePaletteExport() : undefined}
+        onImportCollection={() => void handlePaletteImport()}
+        onShowShortcuts={() => setShortcutsOpen(true)}
+        onToggleStatement={hasDocument ? toggleStatement : undefined}
       />
 
       <SettingsModal
         open={settingsModalOpen}
         onClose={() => setSettingsModalOpen(false)}
         onSettingsChanged={refreshSolutions}
+      />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <RenameModal
+        key={renameKey}
+        open={renameTarget !== null}
+        kind={renameTarget?.kind ?? "problem"}
+        currentName={renameTarget?.name ?? ""}
+        onClose={() => setRenameTarget(null)}
+        onSubmit={handleRename}
       />
 
       <ConfirmDeleteModal

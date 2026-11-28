@@ -2,6 +2,33 @@ const API_BASE = "/api";
 
 export type LanguageId = "csharp" | "python" | "java";
 export type ExecutionMode = "stdin" | "tests";
+export type Difficulty = "easy" | "medium" | "hard";
+export type ProblemStatus = "unsolved" | "attempted" | "solved";
+
+export interface Snapshot {
+  id: string;
+  label: string;
+  code: string;
+  createdAt: string;
+}
+
+/** Same rule the server enforces for collection and problem names. */
+export const IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
+
+/**
+ * Converts a display name into the identifier the server will store:
+ * whitespace runs become "-", other invalid characters are dropped, leading "-"/"_" are trimmed,
+ * and the result is capped at 100 characters. Returns "" when nothing usable remains.
+ */
+export function toIdentifier(display: string): string {
+  return display
+    .trim()
+    .replace(/\s+/g, "-")
+    .replace(/[^A-Za-z0-9_-]/g, "")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[-_]+/, "")
+    .slice(0, 100);
+}
 
 export interface RuntimeOption {
   id: string;
@@ -26,9 +53,21 @@ interface LegacyRuntimeCapability {
   sourceFileName?: string;
 }
 
+export interface RuntimeLimits {
+  defaultTimeLimitMs: number;
+  maxTimeLimitMs: number;
+  minTimeLimitMs?: number;
+}
+
+export const DEFAULT_RUNTIME_LIMITS: RuntimeLimits = {
+  defaultTimeLimitMs: 10000,
+  maxTimeLimitMs: 30000,
+  minTimeLimitMs: 100,
+};
+
 export interface RuntimeCapabilities {
   languages: LanguageCapability[];
-  limits?: Record<string, unknown>;
+  limits?: RuntimeLimits;
 }
 
 export const LEGACY_CAPABILITIES: RuntimeCapabilities = {
@@ -79,6 +118,16 @@ export interface FileEntry {
   sourceFileName: string;
   executionMode: ExecutionMode;
   scratchStdin: string;
+  /** Markdown problem statement. */
+  statement: string;
+  difficulty: Difficulty | null;
+  /** Lowercase, trimmed, max 10 tags of <= 30 chars (server-normalized). */
+  tags: string[];
+  status: ProblemStatus;
+  /** Newest first; the server keeps at most 20. */
+  snapshots: Snapshot[];
+  /** Per-case / per-run limit; null = server default. */
+  timeLimitMs: number | null;
 }
 
 export interface FileListItem {
@@ -90,6 +139,24 @@ export interface FileListItem {
   sourceFileName: string;
   executionMode: ExecutionMode;
   scratchStdin: string;
+  difficulty: Difficulty | null;
+  tags: string[];
+  status: ProblemStatus;
+}
+
+/** Problem-level fields; optional on save, omitted ones keep their stored value. */
+type ProblemFields = "statement" | "difficulty" | "tags" | "status" | "snapshots" | "timeLimitMs";
+
+export type SaveFilePayload =
+  Pick<FileEntry, "schemaVersion" | "languageId" | "runtimeId" | "sourceFileName" | "executionMode" | "scratchStdin" | "code" | "testCases">
+  & Partial<Pick<FileEntry, ProblemFields>>;
+
+export interface CollectionExport {
+  format: "algorithm-desk/collection";
+  version: 1;
+  name: string;
+  exportedAt: string;
+  problems: FileEntry[];
 }
 
 export interface SolutionFolder {
@@ -105,6 +172,18 @@ export interface LintError {
   severity: "error" | "warning";
 }
 
+export interface TestCaseResult {
+  input: string;
+  expected: string;
+  actual: string;
+  passed: boolean;
+  /** Wall time of this case's run, excluding compile. */
+  durationMs: number;
+  timedOut: boolean;
+  exitCode: number;
+  stderr: string;
+}
+
 export interface ExecutionResult {
   stdout: string;
   stderr: string;
@@ -114,20 +193,68 @@ export interface ExecutionResult {
   testResults?: {
     passed: number;
     total: number;
-    details: { input: string; expected: string; actual: string; passed: boolean }[];
+    details: TestCaseResult[];
   };
   timedOut: boolean;
+  /** Wall time of the run phase (sum of cases in tests mode); 0 when compilation failed. */
+  durationMs: number;
+  /** Limit the server actually applied (after clamping), when reported. */
+  timeLimitMs?: number;
 }
 
-function normalizeMetadata<T extends { name?: string }>(entry: T): T & Pick<FileEntry, "schemaVersion" | "languageId" | "runtimeId" | "sourceFileName" | "executionMode" | "scratchStdin"> {
+const DIFFICULTIES: readonly unknown[] = ["easy", "medium", "hard"];
+const STATUSES: readonly unknown[] = ["unsolved", "attempted", "solved"];
+
+type ListFields = "schemaVersion" | "languageId" | "runtimeId" | "sourceFileName" | "executionMode" | "scratchStdin" | "difficulty" | "tags" | "status";
+
+function normalizeMetadata<T extends { name?: string }>(entry: T): T & Pick<FileEntry, ListFields> {
+  const raw = entry as any;
   return {
     ...entry,
-    schemaVersion: Number((entry as any).schemaVersion) || 1,
-    languageId: (["csharp", "python", "java"].includes((entry as any).languageId) ? (entry as any).languageId : "csharp") as LanguageId,
-    runtimeId: (entry as any).runtimeId || "dotnet-8",
-    sourceFileName: (entry as any).sourceFileName || "Main.cs",
-    executionMode: (entry as any).executionMode === "tests" ? "tests" : "stdin",
-    scratchStdin: (entry as any).scratchStdin || "",
+    schemaVersion: Number(raw.schemaVersion) || 1,
+    languageId: (["csharp", "python", "java"].includes(raw.languageId) ? raw.languageId : "csharp") as LanguageId,
+    runtimeId: raw.runtimeId || "dotnet-8",
+    sourceFileName: raw.sourceFileName || "Main.cs",
+    executionMode: raw.executionMode === "tests" ? "tests" : "stdin",
+    scratchStdin: raw.scratchStdin || "",
+    difficulty: DIFFICULTIES.includes(raw.difficulty) ? raw.difficulty : null,
+    tags: Array.isArray(raw.tags) ? raw.tags.filter((tag: unknown): tag is string => typeof tag === "string") : [],
+    status: STATUSES.includes(raw.status) ? raw.status : "unsolved",
+  };
+}
+
+function normalizeEntry(entry: Partial<FileEntry>, fallbackName: string): FileEntry {
+  const raw = entry as any;
+  return {
+    ...normalizeMetadata({ ...entry, name: entry.name || fallbackName }),
+    name: entry.name || fallbackName,
+    code: typeof raw.code === "string" ? raw.code : "",
+    testCases: Array.isArray(raw.testCases) ? raw.testCases : [],
+    createdAt: raw.createdAt || "",
+    updatedAt: raw.updatedAt || "",
+    statement: typeof raw.statement === "string" ? raw.statement : "",
+    snapshots: Array.isArray(raw.snapshots) ? raw.snapshots : [],
+    timeLimitMs: typeof raw.timeLimitMs === "number" ? raw.timeLimitMs : null,
+  };
+}
+
+function normalizeExecutionResult(result: ExecutionResult): ExecutionResult {
+  const raw = result as any;
+  return {
+    ...result,
+    durationMs: typeof raw.durationMs === "number" ? raw.durationMs : 0,
+    testResults: result.testResults
+      ? {
+          ...result.testResults,
+          details: (result.testResults.details || []).map((detail: any) => ({
+            ...detail,
+            durationMs: typeof detail.durationMs === "number" ? detail.durationMs : 0,
+            timedOut: Boolean(detail.timedOut),
+            exitCode: typeof detail.exitCode === "number" ? detail.exitCode : 0,
+            stderr: typeof detail.stderr === "string" ? detail.stderr : "",
+          })),
+        }
+      : undefined,
   };
 }
 
@@ -159,7 +286,15 @@ export async function getRuntimes(): Promise<RuntimeCapabilities> {
         }
       : { languages: payload as LanguageCapability[] }
     : payload;
-  return capabilities?.languages?.length ? capabilities : LEGACY_CAPABILITIES;
+  const resolved = capabilities?.languages?.length ? capabilities : LEGACY_CAPABILITIES;
+  const limits = (capabilities as RuntimeCapabilities | undefined)?.limits;
+  return {
+    ...resolved,
+    limits: {
+      ...DEFAULT_RUNTIME_LIMITS,
+      ...(limits && typeof limits.defaultTimeLimitMs === "number" ? limits : {}),
+    },
+  };
 }
 
 // --- Solution/Folder API ---
@@ -194,6 +329,20 @@ export async function renameSolution(name: string, newName: string): Promise<voi
   });
 }
 
+export async function exportSolution(name: string): Promise<CollectionExport> {
+  const data = await request<CollectionExport>(`${API_BASE}/solutions/${encodeURIComponent(name)}/export`);
+  return { ...data, problems: (data.problems || []).map((problem) => normalizeEntry(problem, problem.name)) };
+}
+
+/** Imports a collection; on a name conflict the server picks `name-2`, `name-3`, ... Returns the name used. */
+export async function importSolution(data: CollectionExport, name?: string): Promise<{ name: string }> {
+  return request<{ name: string }>(`${API_BASE}/solutions/import`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(name ? { ...data, name } : data),
+  });
+}
+
 // --- File API (within solutions) ---
 
 export async function listFilesInSolution(solution: string): Promise<FileListItem[]> {
@@ -207,13 +356,13 @@ export async function getFile(solution: string, file: string): Promise<FileEntry
   const entry = await request<FileEntry>(
     `${API_BASE}/solutions/${encodeURIComponent(solution)}/files/${encodeURIComponent(file)}`
   );
-  return { ...normalizeMetadata({ ...entry, name: entry.name || file }), testCases: entry.testCases || [] } as FileEntry;
+  return normalizeEntry(entry, file);
 }
 
 export async function saveFile(
   solution: string,
   file: string,
-  document: Pick<FileEntry, "schemaVersion" | "languageId" | "runtimeId" | "sourceFileName" | "executionMode" | "scratchStdin" | "code" | "testCases">
+  document: SaveFilePayload
 ): Promise<void> {
   await request<void>(
     `${API_BASE}/solutions/${encodeURIComponent(solution)}/files/${encodeURIComponent(file)}`,
@@ -221,6 +370,18 @@ export async function saveFile(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(document),
+    }
+  );
+}
+
+/** Renames a problem. Rejects with the server message on 409 (name taken) / 400 (invalid identifier). */
+export async function renameFile(solution: string, file: string, newName: string): Promise<void> {
+  await request<void>(
+    `${API_BASE}/solutions/${encodeURIComponent(solution)}/files/${encodeURIComponent(file)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ newName }),
     }
   );
 }
@@ -244,13 +405,16 @@ export async function executeCode(
     code: string;
     testCases?: TestCase[];
     stdin?: string;
+    /** Per-case / per-run limit; the server clamps to [100, 30000] and defaults when omitted. */
+    timeLimitMs?: number;
   }
 ): Promise<ExecutionResult> {
-  return request<ExecutionResult>(`${API_BASE}/execute`, {
+  const result = await request<ExecutionResult>(`${API_BASE}/execute`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+  return normalizeExecutionResult(result);
 }
 
 export async function lintCode(

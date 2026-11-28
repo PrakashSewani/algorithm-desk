@@ -1,23 +1,28 @@
-import { useRef, useEffect, useState } from "react";
+import { useRef, useEffect, useState, useMemo } from "react";
 import MonacoEditor, { OnMount, OnChange } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import { Box, Flex, Text } from "@chakra-ui/react";
 import { useTheme } from "next-themes";
 import type { LintError } from "../api";
 import { IDE_THEME, EDITOR_OPTIONS } from "../monacoConfig";
+import { useEditorSettings } from "../editorSettings";
 
 interface EditorProps {
   code: string;
   onChange: (code: string) => void;
   onRun: () => void;
   onSave: () => void;
+  /** Ctrl/Cmd+Shift+Enter inside the editor. Optional. */
+  onRunCustom?: () => void;
   errors: LintError[];
   language: string;
   onNavigateReady?: (navigate: (line: number, column?: number) => void) => void;
 }
 
-export function Editor({ code, onChange, onRun, onSave, errors, language, onNavigateReady }: EditorProps) {
+export function Editor({ code, onChange, onRun, onSave, onRunCustom, errors, language, onNavigateReady }: EditorProps) {
   const { resolvedTheme } = useTheme();
+  const settings = useEditorSettings();
+  const onRunCustomRef = useRef(onRunCustom);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<any>(null);
   const onRunRef = useRef(onRun);
@@ -27,7 +32,22 @@ export function Editor({ code, onChange, onRun, onSave, errors, language, onNavi
   useEffect(() => {
     onRunRef.current = onRun;
     onSaveRef.current = onSave;
-  }, [onRun, onSave]);
+    onRunCustomRef.current = onRunCustom;
+  }, [onRun, onSave, onRunCustom]);
+
+  const options = useMemo<editor.IStandaloneEditorConstructionOptions>(() => ({
+    ...EDITOR_OPTIONS,
+    fontSize: settings.fontSize,
+    lineHeight: Math.round(settings.fontSize * 1.7),
+    tabSize: settings.tabSize,
+    wordWrap: settings.wordWrap ? "on" : "off",
+    minimap: { ...EDITOR_OPTIONS.minimap, enabled: settings.minimap },
+  }), [settings]);
+
+  // tabSize is a model option; editor.updateOptions alone does not change it.
+  useEffect(() => {
+    editorRef.current?.getModel()?.updateOptions({ tabSize: settings.tabSize, indentSize: settings.tabSize, insertSpaces: true });
+  }, [settings.tabSize, language]);
 
   const handleMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
@@ -39,6 +59,10 @@ export function Editor({ code, onChange, onRun, onSave, errors, language, onNavi
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => onSaveRef.current());
 
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => onRunRef.current());
+
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => onRunCustomRef.current?.());
+
+    editor.getModel()?.updateOptions({ tabSize: settings.tabSize, indentSize: settings.tabSize, insertSpaces: true });
 
     editor.focus();
     onNavigateReady?.((line, column = 1) => {
@@ -141,7 +165,7 @@ export function Editor({ code, onChange, onRun, onSave, errors, language, onNavi
         value={code}
         onChange={handleChange}
         onMount={handleMount}
-        options={EDITOR_OPTIONS}
+        options={options}
       />
 
     </Box>
